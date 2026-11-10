@@ -32,6 +32,9 @@ type renameCall struct {
 
 func (r *richFakePlaud) Validate(context.Context) error                  { return nil }
 func (r *richFakePlaud) ListFiles(context.Context) ([]plaud.File, error) { return nil, nil }
+func (r *richFakePlaud) ListPage(context.Context, string) ([]plaud.File, string, error) {
+	return nil, "", nil
+}
 
 func (r *richFakePlaud) DownloadRecording(
 	_ context.Context, _ plaud.ID, dest string,

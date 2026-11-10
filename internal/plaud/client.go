@@ -5,7 +5,9 @@ import (
 	"time"
 )
 
-// ID is a Plaud recording identifier — a hex string assigned by the service.
+// ID is a Plaud recording's file identifier (the "of_"-prefixed string the API
+// assigns). It keys the file-detail endpoint, which in turn yields the node ID,
+// version, and content URLs needed for every other operation.
 type ID string
 
 // File is a recording listed in a user's Plaud library.
@@ -28,8 +30,14 @@ type Client interface {
 	// Plaud. Returns nil on success.
 	Validate(ctx context.Context) error
 
-	// ListFiles returns the recordings in the authenticated user's library.
+	// ListFiles returns every recording in the authenticated user's library,
+	// walking all pages. Used when the whole library is needed at once (e.g.
+	// searching across it).
 	ListFiles(ctx context.Context) ([]File, error)
+
+	// ListPage returns one page of recordings starting at cursor ("" for the
+	// first page) and the cursor for the next page ("" when there are no more).
+	ListPage(ctx context.Context, cursor string) (files []File, nextCursor string, err error)
 
 	// DownloadRecording downloads the audio for the given recording to
 	// outputFilePath and returns the absolute path on disk.

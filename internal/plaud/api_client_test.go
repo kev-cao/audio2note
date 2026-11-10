@@ -14,15 +14,38 @@ import (
 	"time"
 )
 
+// detailJSON builds a /file-app/v4/files/detail response body.
+func detailJSON(nodeID string, versionMS int64, objects []map[string]any) string {
+	b, _ := json.Marshal(map[string]any{
+		"status": 0,
+		"data": map[string]any{
+			"node":    map[string]any{"node_id": nodeID, "version_ms": versionMS},
+			"objects": objects,
+		},
+	})
+	return string(b)
+}
+
 func TestListFiles_ParsesAndSendsAuth(t *testing.T) {
 	var gotAuth string
 	h := http.NewServeMux()
-	h.HandleFunc("/file/simple/web", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/file-app/v4/recordings/all", func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"status":0,"data_file_list":[
-			{"id":"abc123","filename":"meeting","fullname":"abc123.mp3","duration":226000,"is_trans":true},
-			{"id":"def456","filename":"standup","fullname":"def456.ogg","duration":1500,"is_trans":false}
-		]}`))
+		_, _ = w.Write([]byte(`{"status":0,"data":{"items":[
+			{"file_id":"of_abc123","name":"meeting","duration_ms":226000},
+			{"file_id":"of_def456","name":"standup","duration_ms":1500}
+		],"next_cursor":""}}`))
+	})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc123", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc123", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc123.mp3?sig=1", "mime_type": "audio/mpeg"},
+			{"object_type": "TRANSCRIPT", "content_url": "https://s3.example/trans.gz"},
+		})))
+	})
+	h.HandleFunc("/file-app/v4/files/detail/of_def456", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_def456", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_def456.ogg?sig=2", "mime_type": "audio/ogg"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
@@ -38,7 +61,7 @@ func TestListFiles_ParsesAndSendsAuth(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("got %d files, want 2", len(files))
 	}
-	if files[0].ID != "abc123" || files[0].Filename != "meeting" {
+	if files[0].ID != "of_abc123" || files[0].Filename != "meeting" {
 		t.Errorf("files[0] = %+v", files[0])
 	}
 	if files[0].Extension != ".mp3" {
@@ -61,9 +84,85 @@ func TestListFiles_ParsesAndSendsAuth(t *testing.T) {
 	}
 }
 
+func TestListPage_ReturnsPageAndCursor(t *testing.T) {
+	h := http.NewServeMux()
+	h.HandleFunc("/file-app/v4/recordings/all", func(w http.ResponseWriter, r *http.Request) {
+		if c := r.URL.Query().Get("cursor"); c != "CUR1" {
+			t.Errorf("cursor = %q, want CUR1", c)
+		}
+		_, _ = w.Write([]byte(`{"status":0,"data":{"items":[
+			{"file_id":"of_9","name":"nine","duration_ms":9000}
+		],"next_cursor":"CUR2"}}`))
+	})
+	h.HandleFunc("/file-app/v4/files/detail/of_9", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_9", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_9.ogg", "mime_type": "audio/ogg"},
+		})))
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	c := newAPIClient("t", ts.URL)
+	files, next, err := c.ListPage(context.Background(), "CUR1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != "CUR2" {
+		t.Errorf("nextCursor = %q, want CUR2", next)
+	}
+	if len(files) != 1 || files[0].ID != "of_9" || files[0].Extension != ".ogg" {
+		t.Errorf("files = %+v", files)
+	}
+}
+
+func TestListFiles_Paginates(t *testing.T) {
+	var cursors []string
+	h := http.NewServeMux()
+	h.HandleFunc("/file-app/v4/recordings/all", func(w http.ResponseWriter, r *http.Request) {
+		cursor := r.URL.Query().Get("cursor")
+		cursors = append(cursors, cursor)
+		switch cursor {
+		case "":
+			_, _ = w.Write([]byte(`{"status":0,"data":{"items":[
+				{"file_id":"of_1","name":"one","duration_ms":1000}
+			],"next_cursor":"CUR2"}}`))
+		case "CUR2":
+			_, _ = w.Write([]byte(`{"status":0,"data":{"items":[
+				{"file_id":"of_2","name":"two","duration_ms":2000}
+			],"next_cursor":""}}`))
+		default:
+			t.Errorf("unexpected cursor %q", cursor)
+		}
+	})
+	for _, id := range []string{"of_1", "of_2"} {
+		h.HandleFunc("/file-app/v4/files/detail/"+id, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(detailJSON("on_"+id, 1, []map[string]any{
+				{"object_type": "AUDIO", "content_url": "https://s3.example/" + id + ".ogg", "mime_type": "audio/ogg"},
+			})))
+		})
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	c := newAPIClient("t", ts.URL)
+	files, err := c.ListFiles(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("got %d files across pages, want 2", len(files))
+	}
+	if files[0].ID != "of_1" || files[1].ID != "of_2" {
+		t.Errorf("files = %q, %q; want of_1, of_2", files[0].ID, files[1].ID)
+	}
+	if len(cursors) != 2 || cursors[0] != "" || cursors[1] != "CUR2" {
+		t.Errorf("cursors requested = %q, want [\"\", \"CUR2\"]", cursors)
+	}
+}
+
 func TestListFiles_NonZeroStatusErrors(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/file/simple/web", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/file-app/v4/recordings/all", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":401,"msg":"auth failed"}`))
 	})
 	ts := httptest.NewServer(h)
@@ -79,7 +178,7 @@ func TestListFiles_NonZeroStatusErrors(t *testing.T) {
 	}
 }
 
-func TestDownloadRecording_TwoStepAndNoAuthOnS3(t *testing.T) {
+func TestDownloadRecording_NoAuthOnS3(t *testing.T) {
 	var s3SawAuth string
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s3SawAuth = r.Header.Get("Authorization")
@@ -88,15 +187,17 @@ func TestDownloadRecording_TwoStepAndNoAuthOnS3(t *testing.T) {
 	defer s3.Close()
 
 	h := http.NewServeMux()
-	h.HandleFunc("/file/temp-url/abc123", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"temp_url": s3.URL + "/audio.mp3?sig=xyz"})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc123", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc123", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": s3.URL + "/audio.mp3?sig=xyz", "mime_type": "audio/mpeg"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("test-token", ts.URL)
 	dest := filepath.Join(t.TempDir(), "out.mp3")
-	got, err := c.DownloadRecording(context.Background(), "abc123", dest)
+	got, err := c.DownloadRecording(context.Background(), "of_abc123", dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,72 +214,65 @@ func TestDownloadRecording_TwoStepAndNoAuthOnS3(t *testing.T) {
 	}
 }
 
-func TestGetFileDetails_ExtractsAndCaches(t *testing.T) {
-	var hits int
+func TestGetDetail_ParsesNodeAndObjects(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/file/detail/abc", func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": 0,
-			"data": map[string]any{
-				"content_list": []map[string]any{
-					{"data_type": "transaction", "data_link": "https://s3.example/trans.gz"},
-					{"data_type": "outline", "data_link": "https://s3.example/outline"},
-					{"data_type": "mark_memo", "data_link": "https://s3.example/hl"},
-					{"data_type": "auto_sum_note", "data_link": "https://s3.example/sum"},
-				},
-			},
-		})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 42, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc.ogg?x=1", "mime_type": "audio/ogg"},
+			{"object_type": "TRANSCRIPT", "content_url": "https://s3.example/trans.gz"},
+			{"object_type": "OUTLINE", "content_url": "https://s3.example/outline"},
+			{"object_type": "MARK_MEMO", "content_url": "https://s3.example/hl"},
+			{"object_type": "SUMMARY", "content_url": "https://s3.example/sum"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
-	fd, err := c.getFileDetails(context.Background(), "abc")
+	d, err := c.getDetail(context.Background(), "of_abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fd.TranscriptURL != "https://s3.example/trans.gz" {
-		t.Errorf("TranscriptURL = %q", fd.TranscriptURL)
+	if d.nodeID != "on_f_abc" {
+		t.Errorf("nodeID = %q, want on_f_abc", d.nodeID)
 	}
-	if fd.HighlightsURL != "https://s3.example/hl" {
-		t.Errorf("HighlightsURL = %q", fd.HighlightsURL)
+	if d.version != 42 {
+		t.Errorf("version = %d, want 42", d.version)
 	}
-
-	// Second call: should hit the cache.
-	_, _ = c.getFileDetails(context.Background(), "abc")
-	if hits != 1 {
-		t.Errorf("API hit count = %d, want 1 (second call should be cached)", hits)
+	if d.extension != ".ogg" {
+		t.Errorf("extension = %q, want .ogg", d.extension)
+	}
+	if d.transcriptURL != "https://s3.example/trans.gz" {
+		t.Errorf("transcriptURL = %q", d.transcriptURL)
+	}
+	if d.highlightsURL != "https://s3.example/hl" {
+		t.Errorf("highlightsURL = %q", d.highlightsURL)
 	}
 }
 
-func TestDownloadTranscript_DecompressesGzip(t *testing.T) {
-	plain := []byte(`[{"speaker":"Speaker 1","text":"hello"},{"speaker":"Speaker 2","text":"hi"}]`)
+func TestDownloadTranscript_DecompressesAndNormalizes(t *testing.T) {
+	// Plaud stores the transcript gzipped with the spoken text under "content".
+	plaud := []byte(`[{"speaker":"Speaker 1","content":"hello","start_time":0},{"speaker":"Speaker 2","content":"hi","start_time":10}]`)
 
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gw := gzip.NewWriter(w)
-		_, _ = gw.Write(plain)
+		_, _ = gw.Write(plaud)
 		_ = gw.Close()
 	}))
 	defer s3.Close()
 
 	h := http.NewServeMux()
-	h.HandleFunc("/file/detail/abc", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": 0,
-			"data": map[string]any{
-				"content_list": []map[string]any{
-					{"data_type": "transaction", "data_link": s3.URL + "/trans.json.gz"},
-				},
-			},
-		})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 1, []map[string]any{
+			{"object_type": "TRANSCRIPT", "content_url": s3.URL + "/trans.json.gz"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
 	dest := filepath.Join(t.TempDir(), "trans.json")
-	got, err := c.DownloadTranscript(context.Background(), "abc", dest)
+	got, err := c.DownloadTranscript(context.Background(), "of_abc", dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,29 +280,42 @@ func TestDownloadTranscript_DecompressesGzip(t *testing.T) {
 	if got != wantAbs {
 		t.Errorf("returned path = %q, want %q", got, wantAbs)
 	}
+
+	var segs []map[string]json.RawMessage
 	data, _ := os.ReadFile(dest)
-	if string(data) != string(plain) {
-		t.Errorf("decompressed file = %q, want %q", data, plain)
+	if err := json.Unmarshal(data, &segs); err != nil {
+		t.Fatalf("output is not a JSON array of segments: %v", err)
+	}
+	if len(segs) != 2 {
+		t.Fatalf("got %d segments, want 2", len(segs))
+	}
+	if _, ok := segs[0]["content"]; ok {
+		t.Errorf("segment still has 'content' key; should be renamed to 'text'")
+	}
+	var text string
+	if err := json.Unmarshal(segs[0]["text"], &text); err != nil || text != "hello" {
+		t.Errorf("segs[0].text = %q (err %v), want %q", text, err, "hello")
+	}
+	if _, ok := segs[0]["speaker"]; !ok {
+		t.Errorf("segment lost its 'speaker' key")
+	}
+	if _, ok := segs[0]["start_time"]; !ok {
+		t.Errorf("segment lost its 'start_time' key")
 	}
 }
 
 func TestDownloadTranscript_NoTranscriptErrors(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/file/detail/abc", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": 0,
-			"data": map[string]any{
-				"content_list": []map[string]any{
-					{"data_type": "outline", "data_link": "https://s3.example/outline"},
-				},
-			},
-		})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc.ogg", "mime_type": "audio/ogg"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
-	_, err := c.DownloadTranscript(context.Background(), "abc", filepath.Join(t.TempDir(), "x.json"))
+	_, err := c.DownloadTranscript(context.Background(), "of_abc", filepath.Join(t.TempDir(), "x.json"))
 	if err == nil || !strings.Contains(err.Error(), "no transcript") {
 		t.Errorf("want 'no transcript' error, got %v", err)
 	}
@@ -225,21 +332,16 @@ func TestGetHighlights_ExtractsTimestamps(t *testing.T) {
 	defer s3.Close()
 
 	h := http.NewServeMux()
-	h.HandleFunc("/file/detail/abc", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": 0,
-			"data": map[string]any{
-				"content_list": []map[string]any{
-					{"data_type": "mark_memo", "data_link": s3.URL + "/hl"},
-				},
-			},
-		})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 1, []map[string]any{
+			{"object_type": "MARK_MEMO", "content_url": s3.URL + "/hl"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
-	hl, err := c.GetHighlights(context.Background(), "abc")
+	hl, err := c.GetHighlights(context.Background(), "of_abc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,17 +362,16 @@ func TestGetHighlights_ExtractsTimestamps(t *testing.T) {
 
 func TestGetHighlights_MissingURLReturnsEmpty(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/file/detail/abc", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": 0,
-			"data":   map[string]any{"content_list": []map[string]any{}},
-		})
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc.ogg", "mime_type": "audio/ogg"},
+		})))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
-	hl, err := c.GetHighlights(context.Background(), "abc")
+	hl, err := c.GetHighlights(context.Background(), "of_abc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,11 +381,12 @@ func TestGetHighlights_MissingURLReturnsEmpty(t *testing.T) {
 }
 
 func TestValidate_OK(t *testing.T) {
-	var gotAuth string
+	var gotAuth, gotPath string
 	h := http.NewServeMux()
-	h.HandleFunc("/user/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"status":0,"msg":"success","data":{}}`))
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"status":0,"data":{"basic":{}}}`))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
@@ -296,11 +398,14 @@ func TestValidate_OK(t *testing.T) {
 	if gotAuth != "bearer real-token" {
 		t.Errorf("Authorization = %q, want %q", gotAuth, "bearer real-token")
 	}
+	if gotPath != "/user-app/profile/account/me" {
+		t.Errorf("path = %q", gotPath)
+	}
 }
 
 func TestValidate_Unauthorized(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/user/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"status":401,"msg":"unauthorized"}`))
 	})
@@ -316,7 +421,7 @@ func TestValidate_Unauthorized(t *testing.T) {
 
 func TestValidate_NonZeroStatus(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/user/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":1,"msg":"token expired"}`))
 	})
 	ts := httptest.NewServer(h)
@@ -336,26 +441,31 @@ func TestRenameFile_PATCHWithExpectedBody(t *testing.T) {
 	var gotMethod, gotPath, gotAuth, gotContentType string
 	var gotBody map[string]any
 	h := http.NewServeMux()
-	h.HandleFunc("/file/abc123", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/file-app/v4/files/detail/of_abc123", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc123", 1793046847621, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc123.ogg", "mime_type": "audio/ogg"},
+		})))
+	})
+	h.HandleFunc("/file-app/v4/nodes/rename/on_f_abc123", func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		gotContentType = r.Header.Get("Content-Type")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
-		_, _ = w.Write([]byte(`{"status":0,"msg":"ok"}`))
+		_, _ = w.Write([]byte(`{"status":0,"data":{}}`))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("test-token", ts.URL)
-	if err := c.RenameFile(context.Background(), "abc123", "Quarterly review"); err != nil {
+	if err := c.RenameFile(context.Background(), "of_abc123", "Quarterly review"); err != nil {
 		t.Fatal(err)
 	}
 	if gotMethod != "PATCH" {
 		t.Errorf("method = %q, want PATCH", gotMethod)
 	}
-	if gotPath != "/file/abc123" {
-		t.Errorf("path = %q, want /file/abc123", gotPath)
+	if gotPath != "/file-app/v4/nodes/rename/on_f_abc123" {
+		t.Errorf("path = %q, want /file-app/v4/nodes/rename/on_f_abc123", gotPath)
 	}
 	if gotAuth != "bearer test-token" {
 		t.Errorf("auth header = %q", gotAuth)
@@ -363,26 +473,30 @@ func TestRenameFile_PATCHWithExpectedBody(t *testing.T) {
 	if gotContentType != "application/json" {
 		t.Errorf("content-type = %q, want application/json", gotContentType)
 	}
-	if gotBody["filename"] != "Quarterly review" {
-		t.Errorf("body.filename = %v, want %q", gotBody["filename"], "Quarterly review")
+	if gotBody["name"] != "Quarterly review" {
+		t.Errorf("body.name = %v, want %q", gotBody["name"], "Quarterly review")
 	}
-	extra, _ := gotBody["extra_data"].(map[string]any)
-	action, _ := extra["actionData"].(map[string]any)
-	if action["hasTitleEdit"] != true {
-		t.Errorf("body.extra_data.actionData.hasTitleEdit = %v, want true (full body: %+v)", action["hasTitleEdit"], gotBody)
+	// JSON numbers decode to float64; version_ms fits exactly in float64.
+	if v, _ := gotBody["origin_version"].(float64); int64(v) != 1793046847621 {
+		t.Errorf("body.origin_version = %v, want 1793046847621 (full body: %+v)", gotBody["origin_version"], gotBody)
 	}
 }
 
 func TestRenameFile_PropagatesAPIError(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/file/abc", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/file-app/v4/files/detail/of_abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(detailJSON("on_f_abc", 1, []map[string]any{
+			{"object_type": "AUDIO", "content_url": "https://s3.example/of_abc.ogg", "mime_type": "audio/ogg"},
+		})))
+	})
+	h.HandleFunc("/file-app/v4/nodes/rename/on_f_abc", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":1,"msg":"rename denied"}`))
 	})
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	c := newAPIClient("t", ts.URL)
-	err := c.RenameFile(context.Background(), "abc", "anything")
+	err := c.RenameFile(context.Background(), "of_abc", "anything")
 	if err == nil || !strings.Contains(err.Error(), "rename denied") {
 		t.Errorf("want 'rename denied' error, got %v", err)
 	}

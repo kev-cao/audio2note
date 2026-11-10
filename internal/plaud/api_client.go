@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,25 +20,24 @@ import (
 const (
 	defaultHost    = "https://api.plaud.ai"
 	defaultTimeout = 60 * time.Second
-)
 
-// fileDetails caches the presigned URLs we extract from /file/detail/{id}.
-type fileDetails struct {
-	TranscriptURL string
-	HighlightsURL string
-}
+	// listPath fetches the first page of the library. Subsequent pages are
+	// fetched by appending &cursor=<next_cursor> from the prior response.
+	listPath = "/file-app/v4/recordings/all?sort_by=created&sort_order=desc&page_size=25"
+
+	// listDetailConcurrency bounds the per-recording detail fetches ListFiles
+	// issues so a large library doesn't open one connection per recording.
+	listDetailConcurrency = 8
+)
 
 type apiClient struct {
 	token string
 	host  string
 	http  *http.Client
-
-	detailsMu sync.Mutex
-	details   map[ID]fileDetails
 }
 
 // NewClient builds a Client backed by the real Plaud API. It loads the bearer
-// token from ~/.plaud/token and returns an error if the token is not present.
+// token from config.json and returns an error if the token is not present.
 func NewClient() (Client, error) {
 	token, err := LoadToken()
 	if err != nil {
@@ -47,57 +49,121 @@ func NewClient() (Client, error) {
 // newAPIClient is unexported so tests can point the client at a httptest URL.
 func newAPIClient(token, host string) *apiClient {
 	return &apiClient{
-		token:   token,
-		host:    host,
-		http:    &http.Client{Timeout: defaultTimeout},
-		details: map[ID]fileDetails{},
+		token: token,
+		host:  host,
+		http:  &http.Client{Timeout: defaultTimeout},
 	}
 }
 
 func (c *apiClient) Validate(ctx context.Context) error {
 	var ignore struct{}
-	return c.doAPI(ctx, "GET", "/user/me", &ignore)
+	return c.doAPI(ctx, "GET", "/user-app/profile/account/me", &ignore)
 }
 
+// ListFiles walks every page of the library and returns all recordings.
 func (c *apiClient) ListFiles(ctx context.Context) ([]File, error) {
+	var items []listItem
+	cursor := ""
+	for {
+		page, next, err := c.fetchPage(ctx, cursor)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, page...)
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	return c.fillDetails(ctx, items)
+}
+
+// ListPage returns one page of recordings and the cursor for the next page.
+func (c *apiClient) ListPage(ctx context.Context, cursor string) ([]File, string, error) {
+	items, next, err := c.fetchPage(ctx, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	files, err := c.fillDetails(ctx, items)
+	if err != nil {
+		return nil, "", err
+	}
+	return files, next, nil
+}
+
+type listItem struct {
+	FileID     string `json:"file_id"`
+	Name       string `json:"name"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+// fetchPage GETs a single page of recordings starting at cursor ("" for the
+// first page) and returns its items plus the cursor for the following page.
+func (c *apiClient) fetchPage(ctx context.Context, cursor string) ([]listItem, string, error) {
+	p := listPath
+	if cursor != "" {
+		p += "&cursor=" + url.QueryEscape(cursor)
+	}
 	var resp struct {
-		DataFileList []struct {
-			ID       ID     `json:"id"`
-			Filename string `json:"filename"`
-			Fullname string `json:"fullname"`
-			Duration int64  `json:"duration"`
-			IsTrans  bool   `json:"is_trans"`
-		} `json:"data_file_list"`
+		Data struct {
+			Items      []listItem `json:"items"`
+			NextCursor string     `json:"next_cursor"`
+		} `json:"data"`
 	}
-	if err := c.doAPI(ctx, "GET", "/file/simple/web", &resp); err != nil {
-		return nil, err
+	if err := c.doAPI(ctx, "GET", p, &resp); err != nil {
+		return nil, "", err
 	}
-	out := make([]File, len(resp.DataFileList))
-	for i, f := range resp.DataFileList {
-		out[i] = File{
-			ID:            f.ID,
-			Filename:      f.Filename,
-			Extension:     filepath.Ext(f.Fullname),
-			Duration:      time.Duration(f.Duration) * time.Millisecond,
-			HasTranscript: f.IsTrans,
+	return resp.Data.Items, resp.Data.NextCursor, nil
+}
+
+// fillDetails turns list items into Files, fetching each recording's detail
+// concurrently to populate the fields the list payload omits (HasTranscript and
+// the audio extension). Fails if any detail fetch fails.
+func (c *apiClient) fillDetails(ctx context.Context, items []listItem) ([]File, error) {
+	files := make([]File, len(items))
+	errs := make([]error, len(items))
+	sem := make(chan struct{}, listDetailConcurrency)
+	var wg sync.WaitGroup
+	for i, it := range items {
+		files[i] = File{
+			ID:       ID(it.FileID),
+			Filename: it.Name,
+			Duration: time.Duration(it.DurationMS) * time.Millisecond,
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			d, err := c.getDetail(ctx, files[i].ID)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			files[i].Extension = d.extension
+			files[i].HasTranscript = d.transcriptURL != ""
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("plaud: file detail for %s: %w", files[i].ID, err)
 		}
 	}
-	return out, nil
+	return files, nil
 }
 
 func (c *apiClient) DownloadRecording(
 	ctx context.Context, id ID, outputFilePath string,
 ) (string, error) {
-	var resp struct {
-		TempURL string `json:"temp_url"`
-	}
-	if err := c.doAPI(ctx, "GET", "/file/temp-url/"+string(id), &resp); err != nil {
+	d, err := c.getDetail(ctx, id)
+	if err != nil {
 		return "", err
 	}
-	if resp.TempURL == "" {
-		return "", fmt.Errorf("plaud: empty temp_url for %s", id)
+	if d.audioURL == "" {
+		return "", fmt.Errorf("plaud: no audio for %s", id)
 	}
-	if err := c.downloadToFile(ctx, resp.TempURL, outputFilePath); err != nil {
+	if err := c.downloadToFile(ctx, d.audioURL, outputFilePath); err != nil {
 		return "", err
 	}
 	return filepath.Abs(outputFilePath)
@@ -106,44 +172,58 @@ func (c *apiClient) DownloadRecording(
 func (c *apiClient) DownloadTranscript(
 	ctx context.Context, id ID, outputFilePath string,
 ) (string, error) {
-	fd, err := c.getFileDetails(ctx, id)
+	d, err := c.getDetail(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	if fd.TranscriptURL == "" {
+	if d.transcriptURL == "" {
 		return "", fmt.Errorf("plaud: no transcript available for %s", id)
 	}
-	if err := c.downloadGzipToFile(ctx, fd.TranscriptURL, outputFilePath); err != nil {
+	gzBody, err := c.fetchURL(ctx, d.transcriptURL)
+	if err != nil {
+		return "", err
+	}
+	plain, err := gunzip(gzBody)
+	if err != nil {
+		return "", fmt.Errorf("gunzip transcript %s: %w", id, err)
+	}
+	norm, err := normalizeTranscript(plain)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(outputFilePath, norm, 0o644); err != nil {
 		return "", err
 	}
 	return filepath.Abs(outputFilePath)
 }
 
 func (c *apiClient) RenameFile(ctx context.Context, id ID, newName string) error {
+	d, err := c.getDetail(ctx, id)
+	if err != nil {
+		return err
+	}
+	if d.nodeID == "" {
+		return fmt.Errorf("plaud: no node id for %s", id)
+	}
+	// origin_version must match the node's current version_ms or the API
+	// rejects the rename with a version conflict.
 	body := map[string]any{
-		"filename": newName,
-		// hasTitleEdit tells Plaud the rename is user-initiated; without it
-		// the API ignores the filename change. The shape is what the web
-		// client sends — keep it verbatim.
-		"extra_data": map[string]any{
-			"actionData": map[string]any{
-				"hasTitleEdit": true,
-			},
-		},
+		"name":           newName,
+		"origin_version": d.version,
 	}
 	var ignore struct{}
-	return c.doAPIWithBody(ctx, "PATCH", "/file/"+string(id), body, &ignore)
+	return c.doAPIWithBody(ctx, "PATCH", "/file-app/v4/nodes/rename/"+d.nodeID, body, &ignore)
 }
 
 func (c *apiClient) GetHighlights(ctx context.Context, id ID) ([]Highlight, error) {
-	fd, err := c.getFileDetails(ctx, id)
+	d, err := c.getDetail(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if fd.HighlightsURL == "" {
+	if d.highlightsURL == "" {
 		return nil, nil
 	}
-	body, err := c.fetchURL(ctx, fd.HighlightsURL)
+	body, err := c.fetchURL(ctx, d.highlightsURL)
 	if err != nil {
 		return nil, err
 	}
@@ -160,38 +240,92 @@ func (c *apiClient) GetHighlights(ctx context.Context, id ID) ([]Highlight, erro
 	return out, nil
 }
 
-func (c *apiClient) getFileDetails(ctx context.Context, id ID) (fileDetails, error) {
-	c.detailsMu.Lock()
-	defer c.detailsMu.Unlock()
-	if fd, ok := c.details[id]; ok {
-		return fd, nil
-	}
+// recordingDetail is the subset of /file-app/v4/files/detail we consume. The
+// content URLs are freshly-signed on each fetch and expire, so detail is
+// re-fetched per operation rather than cached.
+type recordingDetail struct {
+	nodeID        string
+	version       int64
+	extension     string
+	audioURL      string
+	transcriptURL string
+	highlightsURL string
+}
+
+func (c *apiClient) getDetail(ctx context.Context, id ID) (recordingDetail, error) {
 	var resp struct {
 		Data struct {
-			ContentList []struct {
-				DataType string `json:"data_type"`
-				DataLink string `json:"data_link"`
-			} `json:"content_list"`
+			Node struct {
+				NodeID    string `json:"node_id"`
+				VersionMS int64  `json:"version_ms"`
+			} `json:"node"`
+			Objects []struct {
+				ObjectType string `json:"object_type"`
+				ContentURL string `json:"content_url"`
+				MimeType   string `json:"mime_type"`
+			} `json:"objects"`
 		} `json:"data"`
 	}
-	if err := c.doAPI(ctx, "GET", "/file/detail/"+string(id), &resp); err != nil {
-		return fileDetails{}, err
+	if err := c.doAPI(ctx, "GET", "/file-app/v4/files/detail/"+string(id), &resp); err != nil {
+		return recordingDetail{}, err
 	}
-	var fd fileDetails
-	for _, item := range resp.Data.ContentList {
-		switch item.DataType {
-		case "transaction":
-			fd.TranscriptURL = item.DataLink
-		case "mark_memo":
-			// `mark_memo` is the user-authored highlights file. The
-			// `high_light` data_type is a separate concept that only exists
-			// when Plaud performed the transcription itself, so we don't
-			// match on it here.
-			fd.HighlightsURL = item.DataLink
+	d := recordingDetail{
+		nodeID:  resp.Data.Node.NodeID,
+		version: resp.Data.Node.VersionMS,
+	}
+	for _, o := range resp.Data.Objects {
+		switch o.ObjectType {
+		case "AUDIO":
+			d.audioURL = o.ContentURL
+			d.extension = extensionFor(o.ContentURL, o.MimeType)
+		case "TRANSCRIPT":
+			d.transcriptURL = o.ContentURL
+		case "MARK_MEMO":
+			// The user-marked highlights. POLISHED_TRANSCRIPT, OUTLINE, and
+			// SUMMARY objects also appear here but aren't consumed.
+			d.highlightsURL = o.ContentURL
 		}
 	}
-	c.details[id] = fd
-	return fd, nil
+	return d, nil
+}
+
+// normalizeTranscript rewrites Plaud's transcript segments into the shape the
+// MacWhisper speaker editor and summarizer expect: a JSON array of segments
+// whose spoken text lives under "text" (Plaud names it "content"). Every other
+// field (speaker, start/end times) is preserved.
+func normalizeTranscript(plain []byte) ([]byte, error) {
+	var segs []map[string]json.RawMessage
+	if err := json.Unmarshal(plain, &segs); err != nil {
+		return nil, fmt.Errorf("parse plaud transcript: %w", err)
+	}
+	for _, seg := range segs {
+		if _, ok := seg["text"]; ok {
+			continue
+		}
+		if content, ok := seg["content"]; ok {
+			seg["text"] = content
+			delete(seg, "content")
+		}
+	}
+	return json.Marshal(segs)
+}
+
+// extensionFor derives the audio file extension from the storage URL (its path
+// ends in e.g. ".ogg"), falling back to the MIME type.
+func extensionFor(contentURL, mime string) string {
+	if u, _, _ := strings.Cut(contentURL, "?"); u != "" {
+		if ext := path.Ext(u); ext != "" {
+			return ext
+		}
+	}
+	switch mime {
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/mpeg":
+		return ".mp3"
+	default:
+		return ""
+	}
 }
 
 // doAPI sends an authenticated request to the Plaud API and decodes the JSON
@@ -285,31 +419,11 @@ func (c *apiClient) downloadToFile(ctx context.Context, url, dest string) error 
 	return err
 }
 
-// downloadGzipToFile streams a presigned URL body through gzip and writes the
-// decompressed bytes to dest.
-func (c *apiClient) downloadGzipToFile(ctx context.Context, url, dest string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+func gunzip(b []byte) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
-		return err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("download %s: http %d", url, resp.StatusCode)
-	}
-	gz, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return fmt.Errorf("gunzip %s: %w", url, err)
+		return nil, err
 	}
 	defer gz.Close()
-	f, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = io.Copy(f, gz)
-	return err
+	return io.ReadAll(gz)
 }

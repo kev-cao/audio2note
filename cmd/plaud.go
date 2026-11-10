@@ -84,15 +84,7 @@ func newPlaudRunCmd() *cobra.Command {
 func runPlaud(
 	ctx context.Context, client plaud.Client, f flags, cfg config.Config, vaultFlagSet bool,
 ) error {
-	fmt.Println("→ fetching Plaud library…")
-	files, err := client.ListFiles(ctx)
-	if err != nil {
-		return fmt.Errorf("plaud list files: %w", err)
-	}
-	if len(files) == 0 {
-		return errors.New("plaud library is empty")
-	}
-	selected, ok, err := plaudpicker.Pick(files)
+	selected, ok, err := plaudpicker.Pick(ctx, client)
 	if err != nil {
 		return fmt.Errorf("plaud picker: %w", err)
 	}
