@@ -1,6 +1,10 @@
 package claudecode
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
 // Realistic shape excerpted from `claude -p --output-format json
 // --json-schema '...'` runs. The single blob carries the final assistant
@@ -34,5 +38,33 @@ func TestParseResult_UnparseableReturnsZero(t *testing.T) {
 	text, title := parseResult([]byte("this is not JSON"))
 	if title != "" || text != "" {
 		t.Errorf("unparseable body should return (\"\",\"\"); got (%q, %q)", text, title)
+	}
+}
+
+// TestRunError_IncludesResultText verifies that a failed run's error carries
+// the message claude put in its JSON result blob and still wraps the
+// underlying error.
+func TestRunError_IncludesResultText(t *testing.T) {
+	exitErr := errors.New("exit status 1")
+	body := `{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}`
+
+	err := runError(exitErr, []byte(body))
+	if !strings.Contains(err.Error(), "Not logged in · Please run /login") {
+		t.Errorf("error %q is missing claude's message", err)
+	}
+	if !errors.Is(err, exitErr) {
+		t.Errorf("error %q does not wrap the exit error", err)
+	}
+}
+
+func TestRunError_UnparseableBodyKeepsExitError(t *testing.T) {
+	exitErr := errors.New("exit status 1")
+
+	err := runError(exitErr, []byte("not JSON"))
+	if err.Error() != "claudecode: exit status 1" {
+		t.Errorf("error = %q, want %q", err, "claudecode: exit status 1")
+	}
+	if !errors.Is(err, exitErr) {
+		t.Errorf("error %q does not wrap the exit error", err)
 	}
 }

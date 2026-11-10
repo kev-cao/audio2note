@@ -66,7 +66,7 @@ func (ClaudeCode) Summarize(ctx context.Context, in summarizer.Input) (summarize
 	body, readErr := io.ReadAll(stdout)
 	waitErr := cmd.Wait()
 	if waitErr != nil {
-		return summarizer.Result{}, waitErr
+		return summarizer.Result{}, runError(waitErr, body)
 	}
 	if readErr != nil {
 		return summarizer.Result{}, fmt.Errorf("claudecode: read stdout: %w", readErr)
@@ -88,6 +88,17 @@ func parseResult(body []byte) (text, title string) {
 		return "", ""
 	}
 	return r.Result, r.StructuredOutput.Title
+}
+
+// runError wraps a failed claude run's error with the message from its
+// --output-format json result blob. In that mode claude reports failures such
+// as auth errors in the blob's `result` field on stdout, not on stderr, so
+// without this the user only sees the exit status.
+func runError(err error, body []byte) error {
+	if text, _ := parseResult(body); text != "" {
+		return fmt.Errorf("claudecode: %s: %w", text, err)
+	}
+	return fmt.Errorf("claudecode: %w", err)
 }
 
 // resultBlob is the trimmed-down shape of claude's --output-format json
