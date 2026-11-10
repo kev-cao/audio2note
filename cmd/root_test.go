@@ -92,28 +92,28 @@ func TestResolveAudioFiles(t *testing.T) {
 	}
 
 	t.Run("summarize-only with no args returns empty", func(t *testing.T) {
-		got, err := resolveAudioFiles(context.Background(), nil, flags{summarizeOnly: true})
+		got, err := resolveAudioFiles(context.Background(), nil, flags{summarizeOnly: true}, dir)
 		if err != nil || got != "" {
 			t.Errorf("got %q, %v; want \"\", nil", got, err)
 		}
 	})
 
 	t.Run("summarize-only with args errors", func(t *testing.T) {
-		_, err := resolveAudioFiles(context.Background(), []string{a}, flags{summarizeOnly: true})
+		_, err := resolveAudioFiles(context.Background(), []string{a}, flags{summarizeOnly: true}, dir)
 		if err == nil || !strings.Contains(err.Error(), "--summarize-only") {
 			t.Errorf("want --summarize-only error; got %v", err)
 		}
 	})
 
 	t.Run("no args requires file", func(t *testing.T) {
-		_, err := resolveAudioFiles(context.Background(), nil, flags{})
+		_, err := resolveAudioFiles(context.Background(), nil, flags{}, dir)
 		if err == nil || !strings.Contains(err.Error(), "required") {
 			t.Errorf("want 'required' error; got %v", err)
 		}
 	})
 
 	t.Run("single arg returns absolute path unchanged", func(t *testing.T) {
-		got, err := resolveAudioFiles(context.Background(), []string{a}, flags{})
+		got, err := resolveAudioFiles(context.Background(), []string{a}, flags{}, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestResolveAudioFiles(t *testing.T) {
 	})
 
 	t.Run("missing file errors", func(t *testing.T) {
-		_, err := resolveAudioFiles(context.Background(), []string{filepath.Join(dir, "nope.mp3")}, flags{})
+		_, err := resolveAudioFiles(context.Background(), []string{filepath.Join(dir, "nope.mp3")}, flags{}, dir)
 		if err == nil {
 			t.Errorf("want error for missing file")
 		}
@@ -160,5 +160,61 @@ func TestSplitArgs(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestNewWorkDir verifies that each run gets its own fresh directory, and
+// that summarizing an explicit transcript creates none.
+func TestNewWorkDir(t *testing.T) {
+	a, err := newWorkDir(flags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(a) })
+	b, err := newWorkDir(flags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(b) })
+	if a == b {
+		t.Fatalf("two runs share work dir %q", a)
+	}
+	for _, d := range []string{a, b} {
+		if info, err := os.Stat(d); err != nil || !info.IsDir() {
+			t.Errorf("work dir %q not created: %v", d, err)
+		}
+	}
+
+	got, err := newWorkDir(flags{summarizeOnly: true, transcriptFile: "x.json"})
+	if err != nil || got != "" {
+		t.Errorf("summarize-only with transcript: got %q, %v; want \"\", nil", got, err)
+	}
+}
+
+func TestResolveTranscriptPath(t *testing.T) {
+	workDir := t.TempDir()
+
+	got, err := resolveTranscriptPath(flags{}, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(workDir, defaultTranscriptName); got != want {
+		t.Errorf("default: got %q, want %q", got, want)
+	}
+
+	explicit := filepath.Join(t.TempDir(), "mine.json")
+	got, err = resolveTranscriptPath(flags{transcriptFile: explicit}, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != explicit {
+		t.Errorf("explicit: got %q, want %q", got, explicit)
+	}
+}
+
+func TestRun_SummarizeOnlyRequiresTranscriptFile(t *testing.T) {
+	err := run(context.Background(), nil, flags{summarizeOnly: true}, config.Config{}, false)
+	if err == nil || !strings.Contains(err.Error(), "--transcript-file") {
+		t.Errorf("want --transcript-file error; got %v", err)
 	}
 }

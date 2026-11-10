@@ -74,7 +74,7 @@ Shared by `run` and `plaud run` (`--no-rename` is `plaud run`-only):
 | --- | --- | --- |
 | `-t`, `--transcriber` | `macwhisper` | Transcriber adapter (`macwhisper`, `whisperx`). |
 | `-s`, `--summarizer` | `claudecode` | Summarizer adapter (`claudecode`, `opencode`). |
-| `-f`, `--transcript-file <path>` | temp file | Where the transcript is written / read from. |
+| `-f`, `--transcript-file <path>` | per-run temp dir | Where the transcript is written / read from. Each run gets its own temp dir, so concurrent runs don't collide. Required with `--summarize-only` for local files. |
 | `-O`, `--obsidian` | off | Write notes to the `obsidianVault` set in [config](#configuration). |
 | `--obsidian-vault <path>` | unset | Vault path for this run (implies `--obsidian`). |
 | `-o`, `--output-file <name>` | _(summarizer chooses)_ | Force the notes filename. |
@@ -122,8 +122,8 @@ audio2note run --obsidian meeting.mp3
 audio2note run --transcriber whisperx --summarizer opencode meeting.mp3
 
 # Transcribe now, summarize later
-audio2note run --transcribe-only meeting.mp3
-audio2note run --summarize-only --transcript-file /tmp/audio2note-transcript.json
+audio2note run --transcribe-only --transcript-file meeting.json meeting.mp3
+audio2note run --summarize-only --transcript-file meeting.json
 
 # Shape the summary for one run
 audio2note run --append-prompt "Bullet points grouped by speaker, under 200 words." meeting.mp3

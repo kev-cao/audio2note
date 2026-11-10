@@ -37,11 +37,9 @@ const (
 	defaultEnhancer = "resemble-enhance"
 )
 
-// defaultTranscriptPath is where the pipeline writes the transcript when
-// --transcript-file isn't given. Stable across runs (each invocation
-// overwrites the same file) and lives in the OS temp dir so it doesn't
-// clutter cwd; the OS reaps it eventually, so there's no explicit cleanup.
-var defaultTranscriptPath = filepath.Join(os.TempDir(), "audio2note-transcript.json")
+// defaultTranscriptName is the transcript's file name inside the run's work
+// dir when --transcript-file isn't given.
+const defaultTranscriptName = "transcript.json"
 
 type flags struct {
 	transcriber           string
@@ -107,7 +105,7 @@ func newRunCmd() *cobra.Command {
 func addPipelineFlags(cmd *cobra.Command, f *flags) {
 	addRegistryFlag(cmd, &f.transcriber, "transcriber", "t", config.DefaultTranscriber, "Transcriber adapter to use", transcriber.Names)
 	addRegistryFlag(cmd, &f.summarizer, "summarizer", "s", config.DefaultSummarizer, "Summarizer adapter to use", summarizer.Names)
-	cmd.Flags().StringVarP(&f.transcriptFile, "transcript-file", "f", "", "Path to the transcript file (defaults to "+defaultTranscriptPath+")")
+	cmd.Flags().StringVarP(&f.transcriptFile, "transcript-file", "f", "", "Path to the transcript file (defaults to "+defaultTranscriptName+" in a new per-run directory under the OS temp dir)")
 	cmd.Flags().BoolVarP(&f.obsidian, "obsidian", "O", false, "Write notes to the Obsidian vault configured as obsidianVault in the config file")
 	cmd.Flags().StringVar(&f.obsidianVault, "obsidian-vault", "", "Explicit Obsidian vault path (implies --obsidian)")
 	cmd.Flags().StringVarP(&f.outputFile, "output-file", "o", "", "If set, instructs the summarizer to use this exact file name; otherwise the summarizer chooses")
@@ -135,11 +133,18 @@ func run(
 	if err := validateAudioProcessing(f); err != nil {
 		return err
 	}
-	audioPath, err := resolveAudioFiles(ctx, audioArgs, f)
+	if f.summarizeOnly && f.transcriptFile == "" {
+		return fmt.Errorf("--summarize-only requires --transcript-file")
+	}
+	workDir, err := newWorkDir(f)
 	if err != nil {
 		return err
 	}
-	transcriptPath, err := resolveTranscriptPath(f)
+	audioPath, err := resolveAudioFiles(ctx, audioArgs, f, workDir)
+	if err != nil {
+		return err
+	}
+	transcriptPath, err := resolveTranscriptPath(f, workDir)
 	if err != nil {
 		return err
 	}
@@ -147,6 +152,7 @@ func run(
 	if err != nil {
 		return err
 	}
+	opts.WorkDir = workDir
 	// The local-file flow never renames anything on Plaud, so we ignore the
 	// returned Result (RequestTitle stays false here).
 	_, err = pipeline.Run(ctx, opts)
@@ -181,8 +187,8 @@ func applyConfig(cmd *cobra.Command, f *flags, cfg config.Config) error {
 // resolveAudioFiles reads the positional audio file arguments. Returns empty
 // when the caller is in `--summarize-only` mode (no audio needed). For a
 // single argument, returns its absolute path. For multiple arguments, stitches
-// them in order via ffmpeg and returns the stitched file's path.
-func resolveAudioFiles(ctx context.Context, audioArgs []string, f flags) (string, error) {
+// them in order via ffmpeg into workDir and returns the stitched file's path.
+func resolveAudioFiles(ctx context.Context, audioArgs []string, f flags, workDir string) (string, error) {
 	if f.summarizeOnly {
 		if len(audioArgs) > 0 {
 			return "", fmt.Errorf("--summarize-only does not accept audio file arguments (got %d)", len(audioArgs))
@@ -210,7 +216,7 @@ func resolveAudioFiles(ctx context.Context, audioArgs []string, f flags) (string
 	}
 
 	ext := strings.ToLower(filepath.Ext(abs[0]))
-	stitched := filepath.Join(os.TempDir(), fmt.Sprintf("audio2note-stitched-%d%s", time.Now().UnixNano(), ext))
+	stitched := filepath.Join(workDir, "stitched"+ext)
 	fmt.Printf("→ stitching %d audio files → %s\n", len(abs), stitched)
 	if err := audiostitch.Stitch(ctx, abs, stitched); err != nil {
 		return "", err
@@ -218,13 +224,31 @@ func resolveAudioFiles(ctx context.Context, audioArgs []string, f flags) (string
 	return stitched, nil
 }
 
+// newWorkDir creates a directory under the OS temp dir for one run's
+// intermediate files: the default transcript, downloaded and stitched audio,
+// and denoised or enhanced audio. Each run gets its own directory so
+// concurrent runs never share these paths. The directory is left in place so
+// the transcript can be fed to a later --summarize-only run. Returns "" without
+// creating anything when f names an existing transcript to summarize, since
+// nothing else is written in that mode.
+func newWorkDir(f flags) (string, error) {
+	if f.summarizeOnly && f.transcriptFile != "" {
+		return "", nil
+	}
+	dir, err := os.MkdirTemp("", "audio2note-"+time.Now().Format("20060102-150405")+"-*")
+	if err != nil {
+		return "", fmt.Errorf("create work dir: %w", err)
+	}
+	return dir, nil
+}
+
 // resolveTranscriptPath picks the transcript file path: --transcript-file if
-// set, otherwise the shared defaultTranscriptPath. Always returned as an
+// set, otherwise defaultTranscriptName inside workDir. Always returned as an
 // absolute path.
-func resolveTranscriptPath(f flags) (string, error) {
+func resolveTranscriptPath(f flags, workDir string) (string, error) {
 	p := f.transcriptFile
 	if p == "" {
-		p = defaultTranscriptPath
+		p = filepath.Join(workDir, defaultTranscriptName)
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {

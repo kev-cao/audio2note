@@ -91,7 +91,11 @@ func runPlaud(
 	if !ok || len(selected) == 0 {
 		return errors.New("plaud selection cancelled")
 	}
-	opts, err := runPlaudAfterPick(ctx, client, selected, f, cfg, vaultFlagSet)
+	workDir, err := newWorkDir(f)
+	if err != nil {
+		return err
+	}
+	opts, err := runPlaudAfterPick(ctx, client, selected, f, cfg, vaultFlagSet, workDir)
 	if err != nil {
 		return err
 	}
@@ -148,11 +152,12 @@ func runPlaudAfterPick(
 	f flags,
 	cfg config.Config,
 	vaultFlagSet bool,
+	workDir string,
 ) (pipeline.Options, error) {
 	if len(selected) == 0 {
 		return pipeline.Options{}, errors.New("no recordings selected")
 	}
-	transcriptPath, err := resolveTranscriptPath(f)
+	transcriptPath, err := resolveTranscriptPath(f, workDir)
 	if err != nil {
 		return pipeline.Options{}, err
 	}
@@ -163,7 +168,7 @@ func runPlaudAfterPick(
 			return pipeline.Options{}, err
 		}
 	} else {
-		path, err := downloadAndMaybeStitch(ctx, client, selected)
+		path, err := downloadAndMaybeStitch(ctx, client, selected, workDir)
 		if err != nil {
 			return pipeline.Options{}, err
 		}
@@ -180,6 +185,7 @@ func runPlaudAfterPick(
 		return pipeline.Options{}, err
 	}
 	opts.Highlights = highlights
+	opts.WorkDir = workDir
 	// Only ask the summarizer for a title when we're actually going to
 	// use it for rename; otherwise we'd spend tokens and add a flag-handshake
 	// step for no reason.
@@ -227,15 +233,15 @@ func resolveSummarizeOnlyTranscript(
 	return nil
 }
 
-// downloadAndMaybeStitch downloads every selected recording and, if there's
-// more than one, stitches them into a single mp3/ogg via ffmpeg. Returns the
-// absolute path of the file the transcriber should consume.
+// downloadAndMaybeStitch downloads every selected recording into workDir and,
+// if there's more than one, stitches them into a single mp3/ogg via ffmpeg.
+// Returns the absolute path of the file the transcriber should consume.
 func downloadAndMaybeStitch(
-	ctx context.Context, client plaud.Client, selected []plaud.File,
+	ctx context.Context, client plaud.Client, selected []plaud.File, workDir string,
 ) (string, error) {
 	if len(selected) == 1 {
 		only := selected[0]
-		tmpPath := filepath.Join(os.TempDir(), "audio2note-plaud-"+string(only.ID)+only.Extension)
+		tmpPath := filepath.Join(workDir, "plaud-"+string(only.ID)+only.Extension)
 		fmt.Printf("→ downloading recording for %s → %s\n", only.Filename, tmpPath)
 		path, err := client.DownloadRecording(ctx, only.ID, tmpPath)
 		if err != nil {
@@ -253,7 +259,7 @@ func downloadAndMaybeStitch(
 
 	paths := make([]string, len(selected))
 	for i, f := range selected {
-		tmpPath := filepath.Join(os.TempDir(), "audio2note-plaud-"+string(f.ID)+f.Extension)
+		tmpPath := filepath.Join(workDir, "plaud-"+string(f.ID)+f.Extension)
 		fmt.Printf("→ downloading recording %d/%d: %s → %s\n", i+1, len(selected), f.Filename, tmpPath)
 		p, err := client.DownloadRecording(ctx, f.ID, tmpPath)
 		if err != nil {
@@ -262,7 +268,7 @@ func downloadAndMaybeStitch(
 		paths[i] = p
 	}
 
-	stitched := filepath.Join(os.TempDir(), fmt.Sprintf("audio2note-plaud-stitched-%d%s", time.Now().UnixNano(), ext))
+	stitched := filepath.Join(workDir, "stitched"+ext)
 	fmt.Printf("→ stitching %d recordings → %s\n", len(paths), stitched)
 	if err := audiostitch.Stitch(ctx, paths, stitched); err != nil {
 		return "", err

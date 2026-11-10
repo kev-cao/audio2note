@@ -23,11 +23,15 @@ type Options struct {
 	// transcription — Denoiser removes noise, Enhancer additionally restores
 	// speech. They're mutually exclusive (the caller sets at most one) and both
 	// are skipped in SkipTranscribe mode since there's no audio to transcribe.
-	Denoiser              denoiser.Denoiser
-	Enhancer              enhancer.Enhancer
-	Transcriber           transcriber.Transcriber
-	Summarizer            summarizer.Summarizer
-	TranscriptFile        string // absolute path
+	Denoiser       denoiser.Denoiser
+	Enhancer       enhancer.Enhancer
+	Transcriber    transcriber.Transcriber
+	Summarizer     summarizer.Summarizer
+	TranscriptFile string // absolute path
+	// WorkDir holds this run's intermediate audio (denoised / enhanced
+	// output). Required when Denoiser or Enhancer is set; it must not be
+	// shared with a concurrent run.
+	WorkDir               string
 	OutputFile            string
 	ObsidianVault         string // empty when no vault
 	SkipTranscribe        bool
@@ -115,10 +119,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 // caller keeps them mutually exclusive) over audioFile and returns the path to
 // the processed audio. Returns audioFile unchanged when neither is set.
 func preprocessAudio(ctx context.Context, opts Options, audioFile string) (string, error) {
+	if (opts.Denoiser != nil || opts.Enhancer != nil) && opts.WorkDir == "" {
+		return "", fmt.Errorf("audio preprocessing requires a work dir")
+	}
 	switch {
 	case opts.Denoiser != nil:
 		fmt.Printf("→ denoising %s with %s\n", audioFile, opts.Denoiser.Name())
-		out, err := opts.Denoiser.Denoise(ctx, denoiser.Input{AudioFile: audioFile, OutputDir: os.TempDir()})
+		out, err := opts.Denoiser.Denoise(ctx, denoiser.Input{AudioFile: audioFile, OutputDir: opts.WorkDir})
 		if err != nil {
 			return "", fmt.Errorf("denoise: %w", err)
 		}
@@ -126,7 +133,7 @@ func preprocessAudio(ctx context.Context, opts Options, audioFile string) (strin
 		return out, nil
 	case opts.Enhancer != nil:
 		fmt.Printf("→ enhancing %s with %s\n", audioFile, opts.Enhancer.Name())
-		out, err := opts.Enhancer.Enhance(ctx, enhancer.Input{AudioFile: audioFile, OutputDir: os.TempDir()})
+		out, err := opts.Enhancer.Enhance(ctx, enhancer.Input{AudioFile: audioFile, OutputDir: opts.WorkDir})
 		if err != nil {
 			return "", fmt.Errorf("enhance: %w", err)
 		}

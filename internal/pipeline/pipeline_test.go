@@ -1,6 +1,7 @@
 package pipeline_test
 
 import (
+	"audio2note/internal/denoiser"
 	"audio2note/internal/pipeline"
 	"audio2note/internal/summarizer"
 	"audio2note/internal/transcriber"
@@ -43,6 +44,17 @@ func (f *fakeSummarizer) Summarize(
 	f.summarizeCalls++
 	f.lastInput = in
 	return summarizer.Result{Title: f.titleToReturn}, f.summarizeErr
+}
+
+type fakeDenoiser struct {
+	lastInput denoiser.Input
+}
+
+func (f *fakeDenoiser) Name() string    { return "fd" }
+func (f *fakeDenoiser) Validate() error { return nil }
+func (f *fakeDenoiser) Denoise(_ context.Context, in denoiser.Input) (string, error) {
+	f.lastInput = in
+	return filepath.Join(in.OutputDir, "denoised.wav"), nil
 }
 
 // fakeSpeakerEditor satisfies both Transcriber and SpeakerLabelEditor.
@@ -315,5 +327,41 @@ func TestRun_EditLabels_EmptySpeakerListIsNoop(t *testing.T) {
 	})
 	if err != nil {
 		t.Errorf("expected no error when no speakers found, got %v", err)
+	}
+}
+
+func TestRun_DenoiseWritesToWorkDir(t *testing.T) {
+	workDir := t.TempDir()
+	fd := &fakeDenoiser{}
+	ft := &fakeTranscriber{name: "ft"}
+
+	_, err := pipeline.Run(context.Background(), pipeline.Options{
+		AudioFile:      "/audio.mp3",
+		Denoiser:       fd,
+		Transcriber:    ft,
+		TranscriptFile: filepath.Join(workDir, "transcript.json"),
+		WorkDir:        workDir,
+		SkipSummarize:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.lastInput.OutputDir != workDir {
+		t.Errorf("denoiser OutputDir = %q, want %q", fd.lastInput.OutputDir, workDir)
+	}
+	if want := filepath.Join(workDir, "denoised.wav"); ft.lastInput.AudioFile != want {
+		t.Errorf("transcriber AudioFile = %q, want %q", ft.lastInput.AudioFile, want)
+	}
+}
+
+func TestRun_DenoiseWithoutWorkDirErrors(t *testing.T) {
+	_, err := pipeline.Run(context.Background(), pipeline.Options{
+		AudioFile:     "/audio.mp3",
+		Denoiser:      &fakeDenoiser{},
+		Transcriber:   &fakeTranscriber{name: "ft"},
+		SkipSummarize: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "work dir") {
+		t.Errorf("want work dir error; got %v", err)
 	}
 }
