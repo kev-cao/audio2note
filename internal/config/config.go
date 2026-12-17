@@ -36,7 +36,8 @@ const (
 
 // Config is the user-level configuration. Every field is optional; an omitted
 // field falls back to its default (see Defaults / Effective). Zero-value fields
-// are omitted on write so config.json only ever contains keys the user set.
+// are omitted on write unless the key was present in the file when loaded (so an
+// explicit empty value survives a round-trip) or was marked with KeepKey.
 type Config struct {
 	DefaultTranscriber string `json:"defaultTranscriber,omitempty"`
 	DefaultSummarizer  string `json:"defaultSummarizer,omitempty"`
@@ -46,6 +47,18 @@ type Config struct {
 	// `audio2note plaud auth setup`, not `config set`, and is shown masked by
 	// `config get`.
 	PlaudToken string `json:"plaudToken,omitempty"`
+
+	// present records the keys that were in the file on Load, so Save can keep
+	// explicitly-empty values without adding keys the user removed.
+	present map[string]bool
+}
+
+// KeepKey marks key so Save writes it even when its value is empty.
+func (c *Config) KeepKey(key string) {
+	if c.present == nil {
+		c.present = map[string]bool{}
+	}
+	c.present[key] = true
 }
 
 // Defaults returns the baseline config used when no file exists (and the base
@@ -87,6 +100,12 @@ func Load() (Config, error) {
 	var c Config
 	if err := json.Unmarshal(data, &c); err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err == nil {
+		for k := range keys {
+			c.KeepKey(k)
+		}
 	}
 	return c, nil
 }
@@ -132,7 +151,27 @@ func Save(c Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
-	data, err := json.MarshalIndent(c, "", "  ")
+	// Pointers let an explicitly-kept empty value be written while untouched
+	// empty ones stay omitted.
+	opt := func(key, v string) *string {
+		if v == "" && !c.present[key] {
+			return nil
+		}
+		return &v
+	}
+	data, err := json.MarshalIndent(struct {
+		DefaultTranscriber *string `json:"defaultTranscriber,omitempty"`
+		DefaultSummarizer  *string `json:"defaultSummarizer,omitempty"`
+		BasePrompt         *string `json:"basePrompt,omitempty"`
+		ObsidianVault      *string `json:"obsidianVault,omitempty"`
+		PlaudToken         *string `json:"plaudToken,omitempty"`
+	}{
+		opt("defaultTranscriber", c.DefaultTranscriber),
+		opt("defaultSummarizer", c.DefaultSummarizer),
+		opt("basePrompt", c.BasePrompt),
+		opt("obsidianVault", c.ObsidianVault),
+		opt("plaudToken", c.PlaudToken),
+	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}

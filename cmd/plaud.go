@@ -27,8 +27,8 @@ var defaultPlaudNameRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\
 
 const plaudSetupInstructions = `To get your Plaud bearer token:
   1. Open https://web.plaud.ai in your browser and sign in.
-  2. Open the browser dev tools and inspect localStorage for the site.
-  3. Copy the value of the key "pid_tokenstr".
+  2. Open the browser dev tools and go to the site's local storage.
+  3. Find the key "pld_session.tokens" and copy the value of its "token" field.
 
 `
 

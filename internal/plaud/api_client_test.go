@@ -383,7 +383,7 @@ func TestGetHighlights_MissingURLReturnsEmpty(t *testing.T) {
 func TestValidate_OK(t *testing.T) {
 	var gotAuth, gotPath string
 	h := http.NewServeMux()
-	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/workspace/me", func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
 		_, _ = w.Write([]byte(`{"status":0,"data":{"basic":{}}}`))
@@ -398,14 +398,14 @@ func TestValidate_OK(t *testing.T) {
 	if gotAuth != "bearer real-token" {
 		t.Errorf("Authorization = %q, want %q", gotAuth, "bearer real-token")
 	}
-	if gotPath != "/user-app/profile/account/me" {
+	if gotPath != "/user-app/profile/workspace/me" {
 		t.Errorf("path = %q", gotPath)
 	}
 }
 
 func TestValidate_Unauthorized(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/workspace/me", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"status":401,"msg":"unauthorized"}`))
 	})
@@ -421,7 +421,7 @@ func TestValidate_Unauthorized(t *testing.T) {
 
 func TestValidate_NonZeroStatus(t *testing.T) {
 	h := http.NewServeMux()
-	h.HandleFunc("/user-app/profile/account/me", func(w http.ResponseWriter, r *http.Request) {
+	h.HandleFunc("/user-app/profile/workspace/me", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":1,"msg":"token expired"}`))
 	})
 	ts := httptest.NewServer(h)

@@ -4,7 +4,9 @@ import (
 	"audio2note/internal/config"
 	"audio2note/internal/summarizer"
 	"audio2note/internal/transcriber"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -105,7 +107,36 @@ func newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Manage audio2note configuration (~/.audio2note/config.json)",
 	}
-	cmd.AddCommand(newConfigGetCmd(), newConfigSetCmd(), newConfigHelpCmd())
+	cmd.AddCommand(newConfigInitCmd(), newConfigGetCmd(), newConfigSetCmd(), newConfigHelpCmd())
+	return cmd
+}
+
+func newConfigInitCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:           "init",
+		Short:         "Create the config file with every default value filled in",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path, err := config.Path()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(path); err == nil && !force {
+				return fmt.Errorf("%s already exists (use --force to overwrite)", path)
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err := initConfig(); err != nil {
+				return err
+			}
+			fmt.Printf("✓ wrote default config to %s\n", path)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite an existing config file")
 	return cmd
 }
 
@@ -205,4 +236,12 @@ func printSettingHelp(s setting) {
 	if s.options != nil {
 		fmt.Printf("  (one of: %s)\n", strings.Join(s.options(), ", "))
 	}
+}
+
+// initConfig writes every user-editable key with its default value, keeping
+// obsidianVault as an empty string so it's visible and ready to fill in.
+func initConfig() error {
+	cfg := config.Defaults()
+	cfg.KeepKey("obsidianVault")
+	return config.Save(cfg)
 }

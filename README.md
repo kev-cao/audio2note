@@ -61,7 +61,7 @@ With `--summarize-only` it uses the transcript Plaud already has instead of down
 The `plaud` commands need a bearer token from the Plaud web app (there's no official API):
 
 1. Sign in at [web.plaud.ai](https://web.plaud.ai).
-2. In the browser dev tools, copy the `pid_tokenstr` value from localStorage.
+2. In the browser dev tools, open local storage, find `pld_session.tokens`, and copy the value of its `token` field.
 3. Run `audio2note plaud auth setup` and paste it (stored as `plaudToken` in the [config file](#configuration)).
 
 `audio2note plaud auth validate` checks the token; re-run `setup` when it expires.
@@ -97,6 +97,7 @@ Repeated flags are last-wins, so `--transcriber-args` / `--summarizer-args` over
 Persistent defaults live in `~/.audio2note/config.json` (optional; any missing key falls back to its default). Precedence is **explicit flag → config → built-in default**. Manage it with the `config` subcommands:
 
 ```sh
+audio2note config init [--force]     # create the config file with all default values
 audio2note config get [key]          # show effective value(s)
 audio2note config set <key> <value>  # set a key (validated; writes only what you set)
 audio2note config help [key]         # describe key(s), with valid options for restricted keys

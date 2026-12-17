@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
+	if !sameValues(got, want) {
 		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", got, want)
 	}
 }
@@ -33,7 +34,7 @@ func TestLoadMissingFileIsBenign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing file should not error, got %v", err)
 	}
-	if (got != Config{}) {
+	if !sameValues(got, Config{}) {
 		t.Fatalf("missing file should return zero Config, got %+v", got)
 	}
 }
@@ -44,7 +45,7 @@ func TestEffectiveMissingFileReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != Defaults() {
+	if !sameValues(got, Defaults()) {
 		t.Fatalf("missing file should yield Defaults()\n got %+v\nwant %+v", got, Defaults())
 	}
 }
@@ -143,4 +144,40 @@ func TestSaveOmitsEmptyFields(t *testing.T) {
 			t.Errorf("unset key %q should be omitted from file, got:\n%s", key, data)
 		}
 	}
+}
+
+func TestSaveRoundTripsPresentEmptyKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, _ := Path()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	roundTrip := func(initial string) string {
+		if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.PlaudToken = "tok"
+		if err := Save(c); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(path)
+		return string(data)
+	}
+	if got := roundTrip(`{"obsidianVault": ""}`); !strings.Contains(got, `"obsidianVault": ""`) {
+		t.Errorf("explicit empty obsidianVault should survive, got:\n%s", got)
+	}
+	if got := roundTrip(`{"defaultTranscriber": "whisperx"}`); strings.Contains(got, "obsidianVault") {
+		t.Errorf("removed obsidianVault must not come back, got:\n%s", got)
+	}
+}
+
+// sameValues compares the user-visible fields, ignoring which keys were
+// present in the file.
+func sameValues(a, b Config) bool {
+	a.present, b.present = nil, nil
+	return reflect.DeepEqual(a, b)
 }

@@ -25,6 +25,9 @@ const (
 	// fetched by appending &cursor=<next_cursor> from the prior response.
 	listPath = "/file-app/v4/recordings/all?sort_by=created&sort_order=desc&page_size=25"
 
+	// validatePath is a lightweight authenticated request used to verify the token.
+	validatePath = "/user-app/profile/workspace/me?fields=state"
+
 	// listDetailConcurrency bounds the per-recording detail fetches ListFiles
 	// issues so a large library doesn't open one connection per recording.
 	listDetailConcurrency = 8
@@ -55,9 +58,10 @@ func newAPIClient(token, host string) *apiClient {
 	}
 }
 
+// Validate checks the token with a lightweight workspace-profile request.
 func (c *apiClient) Validate(ctx context.Context) error {
 	var ignore struct{}
-	return c.doAPI(ctx, "GET", "/user-app/profile/account/me", &ignore)
+	return c.doAPI(ctx, "GET", validatePath, &ignore)
 }
 
 // ListFiles walks every page of the library and returns all recordings.
