@@ -13,6 +13,10 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: #fff; }
+/* Scrollbars show only while scrolling; see scrollbars.ts. Their space is always
+   reserved, so nothing shifts when they appear. */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.scrolling { scrollbar-color: #9aa3b5 transparent; }
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 h1, h2, p, ol, ul { margin: 0; }
 h1 { font-size: 34px; line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
@@ -53,6 +57,7 @@ input[type="checkbox"] { width: 20px; height: 20px; margin: 2px 0 0; flex: none;
 .panes { flex: 1; display: flex; }
 .panes nav { width: 340px; flex: none; background: var(--ground); border-right: 1px solid var(--line); }
 .panes main, .settings { flex: 1; min-width: 0; padding: 40px clamp(20px, 5vw, 64px) 48px; }
+.settings .stack { margin-inline: auto; }
 .stack { max-width: 680px; display: flex; flex-direction: column; gap: 28px; }
 .message { flex: 1; display: grid; place-items: center; padding: 48px 20px; }
 .message .stack { width: 100%; max-width: 560px; gap: 20px; align-items: flex-start; }
@@ -60,10 +65,11 @@ input[type="checkbox"] { width: 20px; height: 20px; margin: 2px 0 0; flex: none;
 .back { display: none; align-items: center; gap: 4px; min-height: 44px; font-weight: 600; text-decoration: none; }
 .back.always { display: inline-flex; align-self: flex-start; margin: -20px 0 -16px; }
 
-.tools { display: flex; gap: 10px; padding: 16px 20px 4px; }
+.tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 10px; padding: 16px 20px 12px; background: var(--ground); }
 .tools .button { min-height: 44px; padding: 0 14px; }
-.day { padding: 14px 20px 6px; color: var(--muted); font-size: 14px; font-weight: 600; }
-.row { display: flex; align-items: center; gap: 14px; padding: 10px 20px; color: var(--ink); text-decoration: none; cursor: pointer; }
+.continue { display: none; }
+.day { padding: 10px 20px 6px; color: var(--muted); font-size: 14px; font-weight: 600; }
+.row { display: flex; align-items: center; gap: 14px; margin: 0 10px; padding: 10px; border-radius: 8px; color: var(--ink); text-decoration: none; cursor: pointer; }
 .row:hover { background: #e7eaf0; color: var(--ink); }
 .row.on { background: var(--tint); }
 .row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -125,16 +131,19 @@ nav .notice { margin: 12px 20px 0; }
 .tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--ink); font-weight: 700; }
 .note { font-size: 17px; overflow-wrap: anywhere; }
 .note > * + * { margin-top: 14px; }
+.note > :first-child { margin-top: 0; }
 .note h1 { font-size: 24px; }
 .note h2 { margin-top: 26px; font-size: 20px; }
 .note h3 { margin: 22px 0 0; font-size: 17px; }
 .note ul, .note ol { padding-left: 22px; }
 .note li + li { margin-top: 6px; }
 .note table { display: block; overflow-x: auto; border-collapse: collapse; }
-.note th, .note td { padding: 8px 12px; border: 1px solid var(--line); text-align: left; }
-.note pre { overflow-x: auto; }
+.note th, .note td { overflow-wrap: normal; padding: 8px 12px; border: 1px solid var(--line); text-align: left; }
+.note pre { overflow-x: auto; padding: 12px 14px; border-radius: 8px; background: var(--ground); }
+.note .contains-task-list { padding-left: 0; list-style: none; }
+.note .task-list-item input { width: 16px; height: 16px; margin: 0 8px 0 0; vertical-align: -2px; }
 .note img { max-width: 100%; }
-.note blockquote { margin-inline: 0; color: var(--muted); }
+.note blockquote { margin-inline: 0; padding-left: 16px; border-left: 3px solid var(--line); color: var(--muted); }
 .transcript { display: flex; flex-direction: column; gap: 16px; }
 .transcript div { display: flex; gap: 16px; }
 .transcript span { width: 56px; flex: none; font-variant-numeric: tabular-nums; }
@@ -147,13 +156,15 @@ nav .notice { margin: 12px 20px 0; }
 .secret button { min-height: 44px; font-size: 16px; letter-spacing: 0; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 
-/* Side by side, the list and the open recording scroll separately. */
+/* On a wide screen the page stays put. The list and whatever is open scroll separately. */
 @media (min-width: 760.02px) {
-  #root:has(> .panes) { height: 100vh; height: 100dvh; }
+  #root { height: 100vh; height: 100dvh; }
   .bar, .alert { flex: none; }
   .panes { min-height: 0; }
-  .panes nav, .panes main { overflow-y: auto; overscroll-behavior: contain; }
-  .tools { position: sticky; top: 0; z-index: 1; padding-bottom: 12px; background: var(--ground); }
+  .panes nav, main { overflow-y: auto; overscroll-behavior: contain; }
+  /* Keep both edges even where scrollbars take up room. */
+  .row { margin-right: max(0px, 10px - var(--scrollbar, 0px)); }
+  .tools, .more, .day { padding-right: calc(20px - var(--scrollbar, 0px)); }
 }
 
 /* On a phone the list and the open recording are separate screens. */
@@ -161,10 +172,10 @@ nav .notice { margin: 12px 20px 0; }
   .panes { flex-direction: column; }
   .panes nav { width: 100%; flex: 1; border: 0; }
   .panes main { padding-top: 16px; }
-  .panes:not(.detail-open) main, .panes.detail-open:not(.selecting) nav { display: none; }
-  .panes.selecting nav { flex: none; }
-  .panes:not(.detail-open) .on { background: none; }
-  .panes:not(.detail-open) .on .track span { background: #a9b1c1; }
+  .panes:not(.detail-open) main, .panes.detail-open nav { display: none; }
+  .continue { position: sticky; bottom: 0; display: grid; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--ground); }
+  .panes:not(.detail-open) a.on { background: none; }
+  .panes:not(.detail-open) a.on .track span { background: #a9b1c1; }
   .back { display: inline-flex; margin-bottom: 8px; }
   h1 { font-size: 28px; }
   .actions > * { flex: 1 1 auto; }

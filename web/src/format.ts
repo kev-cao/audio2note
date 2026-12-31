@@ -59,10 +59,11 @@ export function applyJob(recs: RecordingItem[], job: Job): RecordingItem[] {
   return recs.map((r) => (ids.has(r.id) && newer(r.job) ? { ...r, job } : r));
 }
 
-/** Drops the properties block Obsidian notes can start with, and a first
+/** Shows [[wiki links]] as plain text, and drops the properties block Obsidian notes can start with, and a first
  *  heading that only repeats the title already shown above the note. */
 export function noteBody(md: string, title: string): string {
-  const body = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trimStart();
+  const body = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trimStart()
+    .replace(/(?<!!)\[\[(?:[^\]|\n]+\|)?([^\]|\n]+)\]\]/g, "$1");
   const first = /^# (.+)(\r?\n|$)/.exec(body);
   return first && first[1].trim() === title.trim() ? body.slice(first[0].length) : body;
 }

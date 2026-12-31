@@ -116,4 +116,10 @@ AUDIO2NOTE_API_TOKEN=dev-token-0123456789 AUDIO2NOTE_PASSWORD=dev-password go ru
 cd web && npm ci && AUDIO2NOTE_API_TOKEN=dev-token-0123456789 npm run dev
 ```
 
-This uses your real config, so jobs write to your vault. `AUDIO2NOTE_PLAUD_URL` points the Plaud client at a stand-in server.
+To try changes to the web app against the API that is already running, without deploying, run this on the Mac and open <http://localhost:5173> in Chrome:
+
+```sh
+(cd web && npm ci && set -a && . ../deploy/api/.env && set +a && npm run dev)
+```
+
+Either way, this uses your real config, so jobs write to your vault. `AUDIO2NOTE_PLAUD_URL` points the Plaud client at a stand-in server.

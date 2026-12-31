@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, watchJobs, type Job, type Prompt, type RecordingItem, type Status } from "./api";
 import { applyJob, groupByDay, length, recordingTitle, time } from "./format";
 import { Icon, type IconName } from "./Icon";
@@ -7,7 +7,7 @@ import { SettingsPage } from "./SettingsPage";
 import { PromptsContext } from "./prompts";
 import { StartPanel } from "./StartPanel";
 
-/** The page lives in the URL hash, so Back and links work: #/r/<id>, #/select, #/settings. */
+/** The page lives in the URL hash, so Back and links work: #/r/<id>, #/select, #/select/options, #/settings. */
 function useRoute(): string[] {
   const read = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const [route, setRoute] = useState(read);
@@ -17,6 +17,20 @@ function useRoute(): string[] {
     return () => removeEventListener("hashchange", onChange);
   }, []);
   return route;
+}
+
+/** On a phone the whole page scrolls, so returning to the list restores its place
+ *  and anything else opens at the top. */
+function usePageScroll(onList: boolean, key: string) {
+  const place = useRef(0);
+  useLayoutEffect(() => {
+    history.scrollRestoration = "manual";
+    scrollTo(0, onList ? place.current : 0);
+    if (!onList) return;
+    const remember = () => { place.current = scrollY; };
+    addEventListener("scroll", remember, { passive: true });
+    return () => removeEventListener("scroll", remember);
+  }, [onList, key]);
 }
 
 export function App() {
@@ -83,6 +97,8 @@ export function App() {
 
   const retry = () => void load(query);
   const selecting = page === "select";
+  const onList = page === "" || (selecting && !id); // what a phone shows
+  usePageScroll(onList, `${page}/${id}`);
   const chosen = selecting
     ? (recordings ?? []).filter((r) => picked.includes(r.id)).sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))
     : [];
@@ -124,7 +140,7 @@ export function App() {
     );
   } else {
     body = (
-      <div className={`panes ${page ? "detail-open" : ""} ${selecting ? "selecting" : ""}`}>
+      <div className={`panes ${onList ? "" : "detail-open"}`}>
         <nav aria-label="Recordings">
           <div className="tools">
             <input type="search" aria-label="Search recordings" placeholder="Search recordings" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -144,10 +160,13 @@ export function App() {
           {cursor && !query && (
             <div className="more"><button onClick={loadMore} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load older recordings"}</button></div>
           )}
+          {chosen.length > 0 && (
+            <div className="continue"><a className="button primary" href="#/select/options">Continue with {chosen.length} {chosen.length === 1 ? "recording" : "recordings"}</a></div>
+          )}
         </nav>
         {/* Keyed so each recording opens scrolled to the top. */}
         <main key={selecting ? "select" : shown?.id}>
-          {!selecting && <a className="back" href="#/"><Icon name="back" />Recordings</a>}
+          <a className="back" href={selecting ? "#/select" : "#/"}><Icon name="back" />Recordings</a>
           {selecting ? (
             chosen.length ? <StartPanel key="select" recordings={chosen} onStarted={started} />
               : <p className="empty">Choose the recordings to combine into one note.</p>
@@ -248,7 +267,7 @@ function List({ recordings, current, picked, onPick }: {
         const inner = (
           <span className="row-body">
             <span className="row-top">
-              <span className="row-title">{recordingTitle(r)}</span>
+              <span className="row-title" title={recordingTitle(r)}>{recordingTitle(r)}</span>
               {badge && <span className={`badge ${badge[2]}`}><Icon name={badge[0]} size={16} />{badge[1]}</span>}
             </span>
             <span className="row-meta">

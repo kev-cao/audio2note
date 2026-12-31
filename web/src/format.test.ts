@@ -35,6 +35,7 @@ test("a slow reply doesn't undo a later live update", () => {
 test("note helpers", () => {
   expect(noteBody("---\ntags: [x]\n---\n\n# Hi\n---\n", "Hi")).toBe("---\n");
   expect(noteBody("# Other\ntext", "Hi")).toBe("# Other\ntext");
+  expect(noteBody("See [[Plan]] and [[a/b|the list]].", "Hi")).toBe("See Plan and the list.");
   expect(obsidianLink({ vaultName: "my vault", notePath: "Work/A & B.md" } as Job)).toBe(
     "obsidian://open?vault=my%20vault&file=Work%2FA%20%26%20B",
   );
