@@ -39,7 +39,8 @@ func newServeCmd() *cobra.Command {
 			defer cancel()
 			srv, err := server.New(ctx, server.Config{
 				Token: token, Password: password, DataDir: dataDir, SkillsDir: skillsDir, ClaudeSkillsDir: claudeSkillsDir, Transcriber: run, Summarizer: sum,
-				NewPlaud: plaud.NewClient,
+				ClaudeToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
+				NewPlaud:    plaud.NewClient,
 				CheckToken: func(ctx context.Context, token string) error {
 					return plaud.NewClientWithToken(token).Validate(ctx)
 				},

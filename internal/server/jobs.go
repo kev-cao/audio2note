@@ -348,6 +348,7 @@ func (s *Server) summarize(ctx context.Context, id string, cfg config.Config, cl
 		ObsidianVault: cfg.ObsidianVault, BasePrompt: cfg.BasePrompt, ExtraPrompt: j.Options.ExtraPrompt,
 		Highlights: j.Highlights, RequestTitle: true, RequestNotePath: true,
 	})
+	s.noteClaudeLogin(err)
 	if err != nil {
 		return err
 	}

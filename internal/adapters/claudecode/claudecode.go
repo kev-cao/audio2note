@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,8 +113,13 @@ func parseNotePath(body []byte) string {
 // as auth errors in the blob's `result` field on stdout, not on stderr, so
 // without this the user only sees the exit status.
 func runError(err error, body []byte) error {
-	if text, _ := parseResult(body); text != "" {
-		return fmt.Errorf("claudecode: %s: %w", text, err)
+	var r resultBlob
+	_ = json.Unmarshal(body, &r) // best-effort, like parseResult
+	if r.Result != "" {
+		err = fmt.Errorf("%s: %w", r.Result, err)
+	}
+	if r.APIErrorStatus == http.StatusUnauthorized {
+		err = fmt.Errorf("%w: %w", summarizer.ErrLoginRejected, err)
 	}
 	return fmt.Errorf("claudecode: %w", err)
 }
@@ -122,6 +128,7 @@ func runError(err error, body []byte) error {
 // result. We only model the fields we actually use.
 type resultBlob struct {
 	Result           string `json:"result"`
+	APIErrorStatus   int    `json:"api_error_status"`
 	StructuredOutput struct {
 		Title    string `json:"title"`
 		NotePath string `json:"notePath"`

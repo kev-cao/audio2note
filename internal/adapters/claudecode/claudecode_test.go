@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"audio2note/internal/summarizer"
 	"errors"
 	"strings"
 	"testing"
@@ -54,6 +55,20 @@ func TestRunError_IncludesResultText(t *testing.T) {
 	}
 	if !errors.Is(err, exitErr) {
 		t.Errorf("error %q does not wrap the exit error", err)
+	}
+}
+
+func TestRunError_RejectedLogin(t *testing.T) {
+	exitErr := errors.New("exit status 1")
+	for status, want := range map[string]bool{"401": true, "429": false, "null": false} {
+		body := `{"is_error":true,"api_error_status":` + status + `,"result":"API Error"}`
+		err := runError(exitErr, []byte(body))
+		if got := errors.Is(err, summarizer.ErrLoginRejected); got != want {
+			t.Errorf("status %s: login rejected = %v, want %v", status, got, want)
+		}
+		if !errors.Is(err, exitErr) || !strings.Contains(err.Error(), "API Error") {
+			t.Errorf("status %s: error = %q", status, err)
+		}
 	}
 }
 

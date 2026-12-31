@@ -37,7 +37,7 @@ export interface RecordingItem extends Recording {
   job: Job | null;
 }
 
-export interface Status { runner: string; claude: string; vault: string }
+export interface Status { runner: string; claude: string; vault: string; claudeRejected: boolean; claudeExpiring: boolean; claudeTokenAdded: string }
 export interface Speaker { name: string; quotes: string[] }
 export interface Segment { speaker: string; text: string; start: number }
 export interface Skill { name: string; description: string; enabled: boolean }

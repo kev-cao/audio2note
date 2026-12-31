@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -429,6 +430,72 @@ func TestSkills(t *testing.T) {
 	if e.srv.installSkills() == nil {
 		t.Error("want refusal for an unmanaged folder")
 	}
+}
+
+func TestClaudeLoginRejected(t *testing.T) {
+	e := setup(t)
+	e.cfg.ClaudeToken = "old"
+	e.start()
+	check := func(when string, want bool) {
+		t.Helper()
+		var st struct{ ClaudeRejected bool }
+		if e.call("GET", "/v1/status", "", 200, &st); st.ClaudeRejected != want {
+			t.Errorf("%s: rejected = %v, want %v", when, st.ClaudeRejected, want)
+		}
+	}
+	summarize := func(id string, err error, want State) {
+		t.Helper()
+		e.sum.mu.Lock()
+		e.sum.err = err
+		e.sum.mu.Unlock()
+		e.call("POST", "/v1/jobs/"+id+"/retry", "{}", 200, nil)
+		e.wait(id, want)
+	}
+	check("before any run", false)
+	j := e.create(`{"recordingIds":["a"]}`)
+	e.wait(j.ID, Done)
+	summarize(j.ID, errors.New("overloaded"), Failed)
+	check("after an unrelated failure", false)
+	summarize(j.ID, fmt.Errorf("claudecode: %w", summarizer.ErrLoginRejected), Failed)
+	check("after a rejection", true)
+	summarize(j.ID, errors.New("overloaded"), Failed)
+	check("still, after an unrelated failure", true)
+	e.start()
+	check("after a restart with the same token", true)
+	summarize(j.ID, nil, Done)
+	check("after a success", false)
+	summarize(j.ID, summarizer.ErrLoginRejected, Failed)
+	e.cfg.ClaudeToken = "new"
+	e.start()
+	check("with a new token", false)
+}
+
+func TestClaudeTokenAge(t *testing.T) {
+	e := setup(t)
+	const day = 24 * time.Hour
+	check := func(token string, age time.Duration, want bool) {
+		t.Helper()
+		e.cfg.ClaudeToken = token
+		e.start()
+		if age > 0 {
+			rec := e.srv.claudeToken()
+			rec.AddedAt = time.Now().Add(-age)
+			if err := e.srv.store.saveSetting(claudeTokenKey, rec); err != nil {
+				t.Fatal(err)
+			}
+			e.start() // the date must survive a restart
+		}
+		var st struct{ ClaudeExpiring bool }
+		if e.call("GET", "/v1/status", "", 200, &st); st.ClaudeExpiring != want {
+			t.Errorf("token %q aged %v: expiring = %v, want %v", token, age, st.ClaudeExpiring, want)
+		}
+	}
+	check("first", 0, false)
+	check("first", 334*day, false)
+	check("first", 336*day, true)
+	check("first", 400*day, true)
+	check("second", 0, false) // replacing the token starts over
+	check("", 400*day, false) // claude has its own login
 }
 
 func TestSavedPrompts(t *testing.T) {

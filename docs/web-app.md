@@ -70,6 +70,14 @@ Open the address over HTTPS (your Caddy provides it) and sign in with the passwo
 - The API checks the login, so the token in `deploy/web/.env` isn't enough to read anything.
 - Someone with admin rights on the web app's host could still alter the web app itself or watch its traffic, which goes to the Mac over plain HTTP on the LAN.
 
+## When the Claude token expires
+
+Tokens from `claude setup-token` last about a year. The web app warns you 30 days ahead, counting from when the server first saw the token, so use a new token as soon as you create it. It also shows a notice if Claude rejects the token during a summary. Transcripts are kept, so nothing needs transcribing again:
+
+1. On the Mac, run `claude setup-token` and put the new token in `deploy/api/.env`.
+2. Run `docker compose -f deploy/api/docker-compose.yml up -d`.
+3. Open each recording that failed and try the summary again.
+
 ## Skills
 
 Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`, or point `SKILLS_PATH` at another folder and restart the API. Every skill starts turned on; switch them off in the web app under Settings.
@@ -88,7 +96,7 @@ Every request except `/healthz` needs `Authorization: Bearer <token>`, and all b
 | Endpoint | Purpose |
 | --- | --- |
 | `GET`, `POST`, `DELETE /v1/session` | Check whether you are signed in, sign in with `password`, or sign out |
-| `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine) |
+| `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine), and whether Claude's token was rejected or is about to expire |
 | `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q` |
 | `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `extraPrompt` |
 | `GET /v1/jobs/{id}` | One job |

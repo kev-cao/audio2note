@@ -95,6 +95,11 @@ main > .empty { padding: 0; }
 .lines { padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
 .lines li { display: flex; gap: 14px; padding: 13px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .steps .now { color: var(--accent); font-weight: 700; }
+.alert { display: flex; flex-direction: column; gap: 8px; padding: 14px 20px; background: #fdf1dd; color: var(--warn); }
+.alert.bad { background: #fbe9e7; color: var(--bad); }
+.alert summary { cursor: pointer; font-weight: 600; }
+.alert ol { margin-top: 8px; padding-left: 22px; }
+.alert code { overflow-wrap: anywhere; }
 .notice { padding: 12px 14px; border-radius: 8px; background: var(--ground); }
 .notice.bad { background: #fbe9e7; color: var(--bad); }
 nav .notice { margin: 12px 20px 0; }

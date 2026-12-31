@@ -33,6 +33,7 @@ type Config struct {
 	// ClaudeSkillsDir is where claude reads skills from. The server owns this
 	// directory and rewrites it, so leave it empty outside a container.
 	ClaudeSkillsDir string
+	ClaudeToken     string // only used to track its age; empty if claude has its own login
 	Transcriber     transcriber.Transcriber
 	Summarizer      summarizer.Summarizer
 	NewPlaud        func() (plaud.Client, error) // called per use, so a new token applies at once
@@ -87,6 +88,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	if err := st.setting(sessionsKey, &s.sessions); err != nil {
 		return nil, fmt.Errorf("load sessions: %w", err)
+	}
+	if err := s.trackClaudeToken(); err != nil {
+		return nil, fmt.Errorf("load claude token record: %w", err)
 	}
 	for _, j := range s.jobs {
 		if j.State.running() {
@@ -208,7 +212,9 @@ func (s *Server) getStatus(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = checkVault(cfg.ObsidianVault)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
+	token := s.claudeToken()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"claudeRejected": token.Rejected, "claudeExpiring": s.cfg.ClaudeToken != "" && token.expiring(), "claudeTokenAdded": token.AddedAt,
 		"runner": msg(s.cfg.CheckRunner(ctx)), "claude": msg(s.cfg.CheckClaude()), "vault": msg(err),
 	})
 }

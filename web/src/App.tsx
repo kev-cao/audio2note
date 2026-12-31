@@ -46,7 +46,11 @@ export function App() {
     api.prompts().then(setPrompts, () => {}); // the picker just stays hidden
   }, []);
 
-  const onJob = useCallback((job: Job) => setRecordings((r) => r && applyJob(r, job)), []);
+  const onJob = useCallback((job: Job) => {
+    setRecordings((r) => r && applyJob(r, job));
+    // A summary that just ended may have shown that Claude's token stopped working.
+    if (job.state === "done" || job.state === "failed") api.status().then(setStatus, () => {});
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => void load(query), query ? 300 : 0);
@@ -165,6 +169,7 @@ export function App() {
         <Health status={status} offline={error?.code === "offline"} />
         <a href="#/settings" className="gear" aria-label="Settings"><Icon name="settings" size={22} /></a>
       </header>
+      {status && error?.code !== "offline" && <ClaudeTokenNotice status={status} />}
       {body}
     </PromptsContext.Provider>
   );
@@ -175,10 +180,34 @@ function Health({ status, offline }: { status: Status | null; offline: boolean }
     : !status ? ["Connecting…", ""]
     : status.runner ? ["MacWhisper not responding", status.runner]
     : status.vault ? ["Vault not available", status.vault]
-    : status.claude ? ["Claude not available", status.claude]
+    : status.claudeRejected ? ["Claude unavailable", ""]
+    : status.claude ? ["Claude unavailable", status.claude]
     : ["Server connected", ""];
   const ok = text === "Server connected";
   return <span className="health" title={detail}>{(ok || status || offline) && <Icon name={ok ? "check" : "warn"} size={16} />}{text}</span>;
+}
+
+/** Shown on every page while Claude's token is rejected or nearly a year old. */
+function ClaudeTokenNotice({ status }: { status: Status }) {
+  const rejected = status.claudeRejected;
+  if (!rejected && !status.claudeExpiring) return null;
+  const added = new Date(status.claudeTokenAdded).toLocaleDateString(undefined, { dateStyle: "long" });
+  return (
+    <section className={`alert ${rejected ? "bad" : ""}`} role={rejected ? "alert" : "status"}>
+      {rejected
+        ? <p><strong>Claude needs a new token.</strong> It rejected the saved one, so new notes can’t be written. Transcripts are still saved.</p>
+        : <p><strong>Claude’s token expires soon.</strong> Tokens last about a year, and this one was added on {added}.</p>}
+      <details>
+        <summary>How to replace it</summary>
+        <ol>
+          <li>On the server, run <code>claude setup-token</code> and copy the token.</li>
+          <li>Save it as <code>CLAUDE_CODE_OAUTH_TOKEN</code> in <code>deploy/api/.env</code>.</li>
+          <li>Run <code>docker compose -f deploy/api/docker-compose.yml up -d</code>.</li>
+          {rejected && <li>Open each recording that failed and try the summary again.</li>}
+        </ol>
+      </details>
+    </section>
+  );
 }
 
 function Message({ title, text, children }: { title: string; text: string; children: ReactNode }) {

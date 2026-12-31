@@ -6,6 +6,7 @@ import (
 	"audio2note/internal/config"
 	"audio2note/internal/registry"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -121,6 +122,9 @@ func FormatHighlight(d time.Duration) string {
 	s := total % 60
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
+
+// ErrLoginRejected means the summarizer's own login is invalid or has expired.
+var ErrLoginRejected = errors.New("login rejected")
 
 var reg = registry.New[Summarizer]()
 
