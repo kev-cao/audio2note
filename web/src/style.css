@@ -147,6 +147,15 @@ nav .notice { margin: 12px 20px 0; }
 .secret button { min-height: 44px; font-size: 16px; letter-spacing: 0; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 
+/* Side by side, the list and the open recording scroll separately. */
+@media (min-width: 760.02px) {
+  #root:has(> .panes) { height: 100vh; height: 100dvh; }
+  .bar, .alert { flex: none; }
+  .panes { min-height: 0; }
+  .panes nav, .panes main { overflow-y: auto; overscroll-behavior: contain; }
+  .tools { position: sticky; top: 0; z-index: 1; padding-bottom: 12px; background: var(--ground); }
+}
+
 /* On a phone the list and the open recording are separate screens. */
 @media (max-width: 760px) {
   .panes { flex-direction: column; }

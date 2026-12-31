@@ -145,7 +145,8 @@ export function App() {
             <div className="more"><button onClick={loadMore} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load older recordings"}</button></div>
           )}
         </nav>
-        <main>
+        {/* Keyed so each recording opens scrolled to the top. */}
+        <main key={selecting ? "select" : shown?.id}>
           {!selecting && <a className="back" href="#/"><Icon name="back" />Recordings</a>}
           {selecting ? (
             chosen.length ? <StartPanel key="select" recordings={chosen} onStarted={started} />
