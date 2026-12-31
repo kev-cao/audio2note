@@ -17,7 +17,7 @@ const (
 	// set by another subdomain.
 	sessionCookie = "__Host-audio2note"
 	sessionLength = 90 * 24 * time.Hour
-	minPassword   = 12
+	minPassword   = 8
 )
 
 // sessionID is what the server stores for a session secret. Keying it with the

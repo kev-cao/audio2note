@@ -590,10 +590,12 @@ func TestSignIn(t *testing.T) {
 	if w := e.do("GET", "/v1/jobs", "", e.session); w.Code != 401 {
 		t.Errorf("session from the old password: %d", w.Code)
 	}
-	e.cfg.Password = "short"
+	e.cfg.Password = "7 chars"
 	if _, err := New(context.Background(), e.cfg); err == nil {
-		t.Error("a short password was accepted")
+		t.Error("a 7-character password was accepted")
 	}
+	e.cfg.Password = "8 chars!"
+	e.start()
 }
 
 func TestLocateNote(t *testing.T) {

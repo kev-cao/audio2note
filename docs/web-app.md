@@ -26,7 +26,7 @@ You need MacWhisper with its `mw` command, Go, Docker Desktop and an `audio2note
 
 2. Create `deploy/api/.env` from `.env.example` and fill in:
    - `AUDIO2NOTE_API_TOKEN`: run `openssl rand -hex 32`
-   - `AUDIO2NOTE_PASSWORD`: what you type to sign in, at least 12 characters
+   - `AUDIO2NOTE_PASSWORD`: what you type to sign in, at least 8 characters
    - `CLAUDE_CODE_OAUTH_TOKEN`: run `claude setup-token`
    - `VAULT_PATH`: the same path as `obsidianVault` in the config
 
