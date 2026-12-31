@@ -115,7 +115,7 @@ export const api = {
     items(id ? call<{ items: Prompt[] }>("PUT", `/prompts/${id}`, { name, text }) : call<{ items: Prompt[] }>("POST", "/prompts", { name, text })),
   deletePrompt: (id: string) => items(call<{ items: Prompt[] }>("DELETE", `/prompts/${id}`)),
   skills: () => items(call<{ items: Skill[] }>("GET", "/skills")),
-  saveSkills: (disabled: string[]) => items(call<{ items: Skill[] }>("PUT", "/skills", { disabled })),
+  saveSkills: (enabled: string[]) => items(call<{ items: Skill[] }>("PUT", "/skills", { enabled })),
 };
 
 /** Streams updates; onOpen also fires after every reconnect. */

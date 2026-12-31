@@ -630,7 +630,10 @@ func TestSkills(t *testing.T) {
 		_ = os.MkdirAll(dir, 0o700)
 		_ = os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: x\ndescription: \"About "+n+"\"\n---\n"), 0o600)
 	}
-	if got := e.call("PUT", "/v1/skills", `{"disabled":["other"]}`, 200, nil); !strings.Contains(got, `{"name":"notes","description":"About notes","enabled":true}`) {
+	if got := e.call("GET", "/v1/skills", "", 200, nil); strings.Contains(got, `"enabled":true`) || !strings.Contains(got, "notes") {
+		t.Errorf("skills should start off: %s", got)
+	}
+	if got := e.call("PUT", "/v1/skills", `{"enabled":["notes"]}`, 200, nil); !strings.Contains(got, `{"name":"notes","description":"About notes","enabled":true}`) {
 		t.Errorf("skills = %s", got)
 	}
 	e.wait(e.create(`{"recordingIds":["a"]}`).ID, Done)

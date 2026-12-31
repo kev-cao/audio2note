@@ -166,6 +166,12 @@ dialog .option { padding-bottom: 0; }
 .lines li:has(> .small) { align-items: center; }
 .secret { display: flex; align-items: center; gap: 16px; font-size: 18px; letter-spacing: 0.1em; }
 .secret button { min-height: 44px; font-size: 16px; letter-spacing: 0; }
+.picker { position: relative; }
+.picker > button { width: 100%; min-height: 44px; padding: 0 12px 0 14px; border-color: var(--edge); font-weight: 400; }
+.picker > button > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.picker-list { position: absolute; z-index: 2; inset: calc(100% + 6px) 0 auto; max-height: min(340px, 50vh); overflow-y: auto; overscroll-behavior: contain; padding: 0 14px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; box-shadow: 0 12px 32px rgb(20 24 36 / 0.18); }
+.picker-list .option:first-child { border-top: 0; }
+.picker-list .option span span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 
 /* On a wide screen the page stays put. The list and whatever is open scroll separately. */

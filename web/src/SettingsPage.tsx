@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, type Settings, type SettingsPatch, type Skill } from "./api";
 import { Icon } from "./Icon";
 import { SavedPrompts } from "./prompts";
-import { Option } from "./StartPanel";
+import { SkillPicker } from "./SkillPicker";
 
 export function SettingsPage({ onTokenSaved }: { onTokenSaved: () => void }) {
   const [saved, setSaved] = useState<Settings | null>(null);
@@ -14,18 +14,6 @@ export function SettingsPage({ onTokenSaved }: { onTokenSaved: () => void }) {
     api.settings().then((s) => { setSaved(s); setForm(s); }, (e) => setError(e.message));
     api.skills().then(setSkills, (e) => setError(e.message));
   }, []);
-
-  const toggle = async (skill: Skill) => {
-    const next = skills!.map((s) => (s === skill ? { ...s, enabled: !s.enabled } : s));
-    const before = skills;
-    setSkills(next);
-    try {
-      setSkills(await api.saveSkills(next.filter((s) => !s.enabled).map((s) => s.name)));
-    } catch (e) {
-      setSkills(before);
-      setError((e as Error).message);
-    }
-  };
 
   const shared = {
     onChange: setForm,
@@ -53,10 +41,10 @@ export function SettingsPage({ onTokenSaved }: { onTokenSaved: () => void }) {
         {skills && (
           <section className="group">
             <h2>Claude skills</h2>
-            <p className="muted">Skills Claude can use when it writes a note. Changes apply from the next summary.</p>
+            <p className="muted">Skills Claude can use when it writes a note. Changes save right away and apply from the next summary.</p>
             {skills.length === 0
               ? <p>No skills found. Put skill folders in the server’s skills folder and they’ll show up here.</p>
-              : <div>{skills.map((s) => <Option key={s.name} label={s.name} hint={s.description} checked={s.enabled} onChange={() => toggle(s)} />)}</div>}
+              : <SkillPicker initial={skills} />}
           </section>
         )}
         {form && saved && <CommandLineForm {...shared} form={form} saved={saved} />}

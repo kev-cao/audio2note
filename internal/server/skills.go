@@ -12,11 +12,11 @@ import (
 
 // Skills are Claude Code skill folders (each holding a SKILL.md) the user
 // mounts at Config.SkillsDir. Before every summary the enabled ones are copied
-// to Config.ClaudeSkillsDir, where the claude CLI looks for them. New skills
-// start enabled, so only the disabled names are stored.
+// to Config.ClaudeSkillsDir, where the claude CLI looks for them. Skills
+// start off, so only the names the user picked are stored.
 
 const (
-	disabledSkillsKey = "disabledSkills"
+	enabledSkillsKey = "enabledSkills"
 	// managedMarker marks a ClaudeSkillsDir this server created. Without it a
 	// non-empty directory is someone's real skills folder and is left alone.
 	managedMarker = ".audio2note-managed"
@@ -40,14 +40,14 @@ func (s *Server) skills() ([]skill, error) {
 	if err != nil {
 		return nil, err
 	}
-	var disabled []string
-	if err := s.store.setting(disabledSkillsKey, &disabled); err != nil {
+	var enabled []string
+	if err := s.store.setting(enabledSkillsKey, &enabled); err != nil {
 		return nil, err
 	}
 	for _, e := range entries {
 		desc, ok := skillDescription(filepath.Join(s.cfg.SkillsDir, e.Name(), "SKILL.md"))
 		if ok {
-			out = append(out, skill{Name: e.Name(), Description: desc, Enabled: !slices.Contains(disabled, e.Name())})
+			out = append(out, skill{Name: e.Name(), Description: desc, Enabled: slices.Contains(enabled, e.Name())})
 		}
 	}
 	return out, nil
@@ -116,12 +116,12 @@ func (s *Server) getSkills(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) putSkills(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Disabled []string `json:"disabled"`
+		Enabled []string `json:"enabled"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if err := s.store.saveSetting(disabledSkillsKey, req.Disabled); err != nil {
+	if err := s.store.saveSetting(enabledSkillsKey, req.Enabled); err != nil {
 		fail(w, err)
 		return
 	}

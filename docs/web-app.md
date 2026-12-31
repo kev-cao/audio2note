@@ -84,7 +84,7 @@ Choose Sonnet, Opus or Haiku for new summaries under Settings. Each name means t
 
 ## Skills
 
-Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`, or point `SKILLS_PATH` at another folder and restart the API. Every skill starts turned on; switch them off in the web app under Settings.
+Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`, or point `SKILLS_PATH` at another folder and restart the API. Skills start off. Choose the ones Claude should use in the web app under Settings.
 
 - Use real folders. Links that lead outside the skills folder don't work in the container.
 - Claude can't run commands or use the web while summarizing, because a transcript is untrusted text. Skills that need either won't fully work.
@@ -122,7 +122,7 @@ Every request except `/healthz` needs `Authorization: Bearer <token>`, and all b
 | `GET /v1/events` | Live updates to jobs and the trash (server-sent events) |
 | `GET`, `PATCH /v1/config` | Read or change settings. The Plaud token can be set but is never returned |
 | `GET`, `POST /v1/prompts`, `PUT`, `DELETE /v1/prompts/{id}` | Saved prompts to reuse as extra instructions |
-| `GET`, `PUT /v1/skills` | List skills, or choose which are off |
+| `GET`, `PUT /v1/skills` | List skills, or choose which are on (`enabled`) |
 
 ## Development
 
