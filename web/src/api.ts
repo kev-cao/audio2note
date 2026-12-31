@@ -47,13 +47,14 @@ export interface Settings {
   defaultSummarizer: string;
   basePrompt: string;
   obsidianVault: string;
+  claudeModel: string;
   plaudTokenSet: boolean;
   transcribers: string[];
   summarizers: string[];
 }
 /** The token goes out but never comes back, so it exists only here. */
 export type SettingsPatch = Partial<Pick<Settings,
-  "defaultTranscriber" | "defaultSummarizer" | "basePrompt" | "obsidianVault">> & { plaudToken?: string };
+  "defaultTranscriber" | "defaultSummarizer" | "basePrompt" | "obsidianVault" | "claudeModel">> & { plaudToken?: string };
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string) {

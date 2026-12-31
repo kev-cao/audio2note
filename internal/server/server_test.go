@@ -408,6 +408,31 @@ func TestConfigNeverRevealsToken(t *testing.T) {
 	e.call("PATCH", "/v1/config", `{"defaultSummarizer":"nope"}`, 400, nil)
 }
 
+func TestClaudeModel(t *testing.T) {
+	e := setup(t)
+	j := e.create(`{"recordingIds":["a"]}`)
+	e.wait(j.ID, Done)
+	if slices.Contains(e.sum.in.ExtraArgs, "--model") {
+		t.Errorf("default args name a model: %v", e.sum.in.ExtraArgs)
+	}
+	e.call("PATCH", "/v1/config", `{"claudeModel":"gpt"}`, 400, nil)
+	e.call("PATCH", "/v1/config", `{"claudeModel":"opus"}`, 200, nil)
+	e.start() // survives a restart
+	var got struct{ ClaudeModel string }
+	if e.call("GET", "/v1/config", "", 200, &got); got.ClaudeModel != "opus" {
+		t.Errorf("saved model = %q", got.ClaudeModel)
+	}
+	e.call("POST", "/v1/jobs/"+j.ID+"/retry", "{}", 200, nil)
+	e.wait(j.ID, Done)
+	if i := slices.Index(e.sum.in.ExtraArgs, "--model"); i < 0 || e.sum.in.ExtraArgs[i+1] != "opus" {
+		t.Errorf("args = %v, want --model opus", e.sum.in.ExtraArgs)
+	}
+	e.call("PATCH", "/v1/config", `{"claudeModel":""}`, 200, nil)
+	if e.call("GET", "/v1/config", "", 200, &got); got.ClaudeModel != "" {
+		t.Errorf("after going back to default = %q", got.ClaudeModel)
+	}
+}
+
 func TestSkills(t *testing.T) {
 	e := setup(t)
 	for _, n := range []string{"notes", "other"} {

@@ -9,6 +9,20 @@ import (
 	"strings"
 )
 
+const claudeModelKey = "claudeModel"
+
+// claudeModels are Claude Code's names for the newest model of each kind.
+// "" leaves the choice to Claude Code.
+var claudeModels = []string{"", "sonnet", "opus", "haiku"}
+
+// claudeModel is the model for new summaries. It is kept out of the shared
+// config file because it only applies to the web app.
+func (s *Server) claudeModel() (string, error) {
+	var m string
+	err := s.store.setting(claudeModelKey, &m)
+	return m, err
+}
+
 // configView is what the web app sees. It has no field for the Plaud token on
 // purpose: the token can be replaced but never read back.
 type configView struct {
@@ -17,6 +31,7 @@ type configView struct {
 	BasePrompt         string   `json:"basePrompt"`
 	ObsidianVault      string   `json:"obsidianVault"`
 	PlaudTokenSet      bool     `json:"plaudTokenSet"`
+	ClaudeModel        string   `json:"claudeModel"`
 	Transcribers       []string `json:"transcribers"`
 	Summarizers        []string `json:"summarizers"`
 }
@@ -27,7 +42,13 @@ func (s *Server) getConfig(w http.ResponseWriter, _ *http.Request) {
 		fail(w, err)
 		return
 	}
+	model, err := s.claudeModel()
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, configView{
+		ClaudeModel:        model,
 		DefaultTranscriber: cfg.DefaultTranscriber, DefaultSummarizer: cfg.DefaultSummarizer,
 		BasePrompt: cfg.BasePrompt, ObsidianVault: cfg.ObsidianVault, PlaudTokenSet: cfg.PlaudToken != "",
 		Transcribers: transcriber.Names(), Summarizers: summarizer.Names(),
@@ -43,6 +64,7 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 		BasePrompt         *string `json:"basePrompt"`
 		ObsidianVault      *string `json:"obsidianVault"`
 		PlaudToken         *string `json:"plaudToken"`
+		ClaudeModel        *string `json:"claudeModel"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -54,6 +76,10 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if v := req.DefaultSummarizer; v != nil && !slices.Contains(summarizer.Names(), *v) {
 		bad("Unknown summarizer.")
+		return
+	}
+	if v := req.ClaudeModel; v != nil && !slices.Contains(claudeModels, *v) {
+		bad("Unknown Claude model.")
 		return
 	}
 	if v := req.ObsidianVault; v != nil {
@@ -96,6 +122,12 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 	if err := config.Save(cfg); err != nil {
 		fail(w, err)
 		return
+	}
+	if req.ClaudeModel != nil {
+		if err := s.store.saveSetting(claudeModelKey, *req.ClaudeModel); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	if req.PlaudToken != nil {
 		s.forgetLibrary()

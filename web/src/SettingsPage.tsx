@@ -133,7 +133,7 @@ function TokenForm({ isSet, onSaved }: { isSet: boolean; onSaved: (s: Settings) 
   );
 }
 
-const editable = ["obsidianVault", "basePrompt", "defaultTranscriber", "defaultSummarizer"] as const;
+const editable = ["obsidianVault", "basePrompt", "claudeModel", "defaultTranscriber", "defaultSummarizer"] as const;
 type Key = (typeof editable)[number];
 
 interface FormProps {
@@ -166,7 +166,7 @@ function useSettingsForm({ form, saved, onChange, onSaved }: FormProps, keys: Ke
 }
 
 function NotesForm(props: FormProps) {
-  const { set, submit, footer } = useSettingsForm(props, ["obsidianVault", "basePrompt"]);
+  const { set, submit, footer } = useSettingsForm(props, ["obsidianVault", "basePrompt", "claudeModel"]);
   return (
     <form className="group" onSubmit={submit}>
       <h2>Notes</h2>
@@ -179,6 +179,16 @@ function NotesForm(props: FormProps) {
         <label htmlFor="prompt">Summary instructions</label>
         <textarea id="prompt" rows={5} value={props.form.basePrompt} onChange={set("basePrompt")} />
         <span className="muted">Claude gets this for every note. <code>{"{{transcript}}"}</code> stands for the transcript file. Leave it empty to go back to the default.</span>
+      </div>
+      <div className="field">
+        <label htmlFor="model">Claude model</label>
+        <select id="model" value={props.form.claudeModel} onChange={set("claudeModel")}>
+          <option value="">Default (chosen by Claude Code)</option>
+          <option value="sonnet">Sonnet</option>
+          <option value="opus">Opus</option>
+          <option value="haiku">Haiku</option>
+        </select>
+        <span className="muted">Used for every new summary. Opus is the most capable but slower, and uses more of your Claude allowance. Haiku is the fastest and lightest.</span>
       </div>
       {footer}
     </form>

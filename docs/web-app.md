@@ -78,6 +78,10 @@ Tokens from `claude setup-token` last about a year. The web app warns you 30 day
 2. Run `docker compose -f deploy/api/docker-compose.yml up -d`.
 3. Open each recording that failed and try the summary again.
 
+## Claude model
+
+Choose Sonnet, Opus or Haiku for new summaries under Settings. Each name means the newest version Claude Code knows, so rebuild the API now and then to stay current. The `audio2note` command isn't affected.
+
 ## Skills
 
 Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`, or point `SKILLS_PATH` at another folder and restart the API. Every skill starts turned on; switch them off in the web app under Settings.

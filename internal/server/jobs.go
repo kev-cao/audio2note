@@ -29,7 +29,7 @@ var (
 // summarizerArgs replaces the claudecode adapter's defaults. Transcripts are
 // untrusted text, so the summarizer can read and write files in the job's
 // folder and the vault and use skills, but gets no shell or web access.
-func (s *Server) summarizerArgs(id, vault string) []string {
+func (s *Server) summarizerArgs(id, vault, model string) []string {
 	args := []string{
 		"--permission-mode", "acceptEdits",
 		"--allowed-tools", "Skill",
@@ -38,6 +38,9 @@ func (s *Server) summarizerArgs(id, vault string) []string {
 	}
 	if s.cfg.ClaudeSkillsDir != "" {
 		args = append(args, "--add-dir", s.cfg.ClaudeSkillsDir)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
 	}
 	return args
 }
@@ -340,11 +343,15 @@ func (s *Server) summarize(ctx context.Context, id string, cfg config.Config, cl
 	if err := s.installSkills(); err != nil {
 		return fmt.Errorf("prepare skills: %w", err)
 	}
+	model, err := s.claudeModel()
+	if err != nil {
+		return err
+	}
 	start := time.Now()
 	res, err := pipeline.Run(ctx, pipeline.Options{
 		SkipTranscribe: true, TranscriptFile: s.transcriptPath(id),
 		Transcriber: s.cfg.Transcriber, Summarizer: s.cfg.Summarizer,
-		SummarizerArgs: s.summarizerArgs(id, cfg.ObsidianVault), SummarizerNoDefaults: true,
+		SummarizerArgs: s.summarizerArgs(id, cfg.ObsidianVault, model), SummarizerNoDefaults: true,
 		ObsidianVault: cfg.ObsidianVault, BasePrompt: cfg.BasePrompt, ExtraPrompt: j.Options.ExtraPrompt,
 		Highlights: j.Highlights, RequestTitle: true, RequestNotePath: true,
 	})
