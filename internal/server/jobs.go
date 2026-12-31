@@ -275,7 +275,7 @@ func (s *Server) runJob(ctx context.Context, id string) error {
 		}
 	}
 	if j.Options.ReviewSpeakers && !j.SpeakersReviewed {
-		ok, err := (macwhisper.MacWhisper{}).HasSpeakerLabels(s.transcriptPath(id))
+		ok, err := (macwhisper.MacWhisper{}).EnsureSpeakerLabels(s.transcriptPath(id))
 		if err != nil {
 			return err
 		}

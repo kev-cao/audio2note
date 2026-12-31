@@ -76,6 +76,7 @@ type fakeTranscriber struct {
 	calls int
 	args  []string
 	block bool
+	out   string // transcript to write instead of the usual two speakers
 }
 
 func (*fakeTranscriber) Name() string { return "fake" }
@@ -83,11 +84,14 @@ func (f *fakeTranscriber) Transcribe(ctx context.Context, in transcriber.Input) 
 	f.mu.Lock()
 	f.calls++
 	f.args = in.ExtraArgs
-	block := f.block
+	block, out := f.block, f.out
 	f.mu.Unlock()
 	if block {
 		<-ctx.Done()
 		return ctx.Err()
+	}
+	if out != "" {
+		return os.WriteFile(in.OutputFile, []byte(out), 0o600)
 	}
 	return os.WriteFile(in.OutputFile, []byte(`{"segments":[{"speaker":"Speaker 1","text":"Hello","start":1},{"speaker":"Speaker 2","text":"Hi","start":900}],"text":"Hello Hi"}`), 0o600)
 }
@@ -300,6 +304,34 @@ func TestSpeakerReviewPausesThenApplies(t *testing.T) {
 		t.Errorf("transcript after rename = %s", got)
 	}
 	e.call("PUT", "/v1/jobs/"+id+"/speakers", `{"names":{}}`, 409, nil)
+}
+
+func TestSpeakerReviewWithOneVoice(t *testing.T) {
+	e := setup(t)
+	// MacWhisper leaves labels out when it hears one voice.
+	e.tr.out = `{"segments":[{"text":"Hello","start":1},{"text":"Bye","start":900}]}`
+	id := e.create(`{"recordingIds":["a"],"reviewSpeakers":true}`).ID
+	e.wait(id, AwaitingSpeakers)
+	var sp struct {
+		Items []struct {
+			Name   string
+			Quotes []string
+		}
+	}
+	e.call("GET", "/v1/jobs/"+id+"/speakers", "", 200, &sp)
+	if len(sp.Items) != 1 || sp.Items[0].Name != "Speaker 1" || len(sp.Items[0].Quotes) != 2 {
+		t.Fatalf("speakers = %+v", sp)
+	}
+	e.call("PUT", "/v1/jobs/"+id+"/speakers", `{"names":{"Speaker 1":"Kevin"}}`, 200, nil)
+	e.wait(id, Done)
+	if strings.Count(e.sum.transcript, "Kevin") != 2 || !strings.Contains(e.sum.transcript, "900") {
+		t.Errorf("transcript = %s", e.sum.transcript)
+	}
+
+	e.tr.mu.Lock()
+	e.tr.out = `{"segments":[]}` // nobody spoke, so there is nobody to name
+	e.tr.mu.Unlock()
+	e.wait(e.create(`{"recordingIds":["b"],"reviewSpeakers":true}`).ID, Done)
 }
 
 func TestRetryReusesTranscript(t *testing.T) {

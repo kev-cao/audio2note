@@ -161,7 +161,7 @@ nav .notice { margin: 12px 20px 0; }
   #root { height: 100vh; height: 100dvh; }
   .bar, .alert { flex: none; }
   .panes { min-height: 0; }
-  .panes nav, main { overflow-y: auto; overscroll-behavior: contain; }
+  .panes nav, main { overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
   /* Keep both edges even where scrollbars take up room. */
   .row { margin-right: max(0px, 10px - var(--scrollbar, 0px)); }
   .tools, .more, .day { padding-right: calc(20px - var(--scrollbar, 0px)); }

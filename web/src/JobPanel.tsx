@@ -104,6 +104,7 @@ function Speakers({ job, onJob }: Props) {
     <form className="stack" onSubmit={(e) => { e.preventDefault(); void run(() => api.nameSpeakers(job.id, names)); }}>
       <Heading title="Who’s speaking?">{when(job.recordings)}. Names you add here appear in the note.</Heading>
       {error && <p className="notice bad" role="alert">{error}</p>}
+      {data?.length === 1 && <p>MacWhisper heard only one voice in this recording.</p>}
       <div className="speakers">
         {data?.map((s, i) => (
           <SpeakerRow key={s.name} id={`speaker-${i}`} speaker={s} value={names[s.name] ?? ""} onChange={(v) => setNames((n) => ({ ...n, [s.name]: v }))} />
@@ -111,7 +112,7 @@ function Speakers({ job, onJob }: Props) {
       </div>
       {notice}
       <div className="actions">
-        <button className="primary" type="submit" disabled={busy || !data}>Save names and summarize</button>
+        <button className="primary" type="submit" disabled={busy || !data}>{data?.length === 1 ? "Save name and summarize" : "Save names and summarize"}</button>
         <button type="button" onClick={() => run(() => api.nameSpeakers(job.id, {}))} disabled={busy}>Skip naming</button>
         <button type="button" onClick={() => run(() => api.cancel(job.id))} disabled={busy}>Cancel</button>
       </div>

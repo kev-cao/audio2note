@@ -66,6 +66,28 @@ func readSegments(path string) ([]segment, error) {
 	return segs, nil
 }
 
+// EnsureSpeakerLabels reports whether the transcript has speakers to name.
+// MacWhisper leaves labels out when it hears only one voice, so in that case
+// every segment is labeled "Speaker 1" first. Only an empty transcript has
+// nobody to name.
+func (m MacWhisper) EnsureSpeakerLabels(path string) (bool, error) {
+	if ok, err := m.HasSpeakerLabels(path); ok || err != nil {
+		return ok, err
+	}
+	segs, err := readSegments(path)
+	if err != nil || len(segs) == 0 {
+		return false, err
+	}
+	for _, seg := range segs {
+		seg[speakerKey] = json.RawMessage(`"Speaker 1"`)
+	}
+	out, err := json.MarshalIndent(segs, "", "  ")
+	if err != nil {
+		return false, fmt.Errorf("encode segments: %w", err)
+	}
+	return true, atomicWrite(path, out)
+}
+
 func (MacWhisper) HasSpeakerLabels(path string) (bool, error) {
 	if !strings.EqualFold(filepath.Ext(path), ".json") {
 		return false, nil
