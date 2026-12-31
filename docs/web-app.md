@@ -1,0 +1,111 @@
+# Web app
+
+Pick a Plaud recording in the browser and get a note in your Obsidian vault.
+
+```
+browser ──► your Caddy ──► audio2note-web (web app, adds the API token)
+                                 │ LAN
+                                 ▼
+            Mac: audio2note-api container (job queue, Plaud, Claude, vault)
+                                 │ host.docker.internal
+                                 ▼
+                      audio2note runner (native) ──► mw ──► MacWhisper
+```
+
+The runner exists because MacWhisper can't run in a container. It listens on localhost only and does nothing but transcribe.
+
+## Set up the API (on a Mac)
+
+You need MacWhisper with its `mw` command, Go, Docker Desktop and an `audio2note config` that already works (`~/.audio2note/config.json` with the vault and Plaud token).
+
+1. Install the runner. It starts at login:
+
+   ```sh
+   deploy/api/install-runner.sh
+   ```
+
+2. Create `deploy/api/.env` from `.env.example` and fill in:
+   - `AUDIO2NOTE_API_TOKEN`: run `openssl rand -hex 32`
+   - `AUDIO2NOTE_PASSWORD`: what you type to sign in, at least 12 characters
+   - `CLAUDE_CODE_OAUTH_TOKEN`: run `claude setup-token`
+   - `VAULT_PATH`: the same path as `obsidianVault` in the config
+
+3. Start the API:
+
+   ```sh
+   docker compose -f deploy/api/docker-compose.yml up -d --build
+   ```
+
+4. Keep it available:
+   - Stop the Mac from sleeping and have it start after a power cut: `sudo pmset -a sleep 0 autorestart 1`
+   - Set Docker Desktop and MacWhisper to open at login.
+   - Give the Mac a fixed address in your router.
+
+With FileVault on, someone has to sign in after every restart before any of this runs.
+
+## Set up the web app (on any Docker host)
+
+1. Create `deploy/web/.env` from `.env.example` with the Mac's address and the same `AUDIO2NOTE_API_TOKEN`.
+
+2. Start the web app. It joins the existing `proxy-net` network:
+
+   ```sh
+   docker compose -f deploy/web/docker-compose.yml up -d --build
+   ```
+
+3. Add the site to the main Caddyfile:
+
+   ```caddyfile
+   audio2note.nas.kevincao.dev {
+       reverse_proxy audio2note-web:8080
+   }
+   ```
+
+Open the address over HTTPS (your Caddy provides it) and sign in with the password.
+
+## Who can get in
+
+- Nothing is shown or changed without signing in. A device stays signed in for 90 days, or until you sign out in Settings.
+- The password lives only in `deploy/api/.env` on the Mac. To change it, edit that file and run the `docker compose` command again; every device is signed out.
+- The API checks the login, so the token in `deploy/web/.env` isn't enough to read anything.
+- Someone with admin rights on the web app's host could still alter the web app itself or watch its traffic, which goes to the Mac over plain HTTP on the LAN.
+
+## Skills
+
+Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`, or point `SKILLS_PATH` at another folder and restart the API. Every skill starts turned on; switch them off in the web app under Settings.
+
+- Use real folders. Links that lead outside the skills folder don't work in the container.
+- Claude can't run commands or use the web while summarizing, because a transcript is untrusted text. Skills that need either won't fully work.
+
+## Updating
+
+Pull, then rerun steps 1 and 3 of the API setup and step 2 of the web app setup.
+
+## API
+
+Every request except `/healthz` needs `Authorization: Bearer <token>`, and all but `/v1/session` also need the cookie from signing in. Requests that change something must send JSON.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET`, `POST`, `DELETE /v1/session` | Check whether you are signed in, sign in with `password`, or sign out |
+| `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine) |
+| `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q` |
+| `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `extraPrompt` |
+| `GET /v1/jobs/{id}` | One job |
+| `POST /v1/jobs/{id}/cancel`, `/retry` | Stop a job, or run it again from the saved transcript, optionally with a new `extraPrompt` |
+| `GET`, `PUT /v1/jobs/{id}/speakers` | Read speakers and quotes, or name them and continue |
+| `GET /v1/jobs/{id}/note`, `/transcript` | Read the results |
+| `GET /v1/events` | Live job updates (server-sent events) |
+| `GET`, `PATCH /v1/config` | Read or change settings. The Plaud token can be set but is never returned |
+| `GET`, `POST /v1/prompts`, `PUT`, `DELETE /v1/prompts/{id}` | Saved prompts to reuse as extra instructions |
+| `GET`, `PUT /v1/skills` | List skills, or choose which are off |
+
+## Development
+
+```sh
+go run . runner
+AUDIO2NOTE_API_TOKEN=dev-token-0123456789 AUDIO2NOTE_PASSWORD=dev-password go run . serve --data-dir /tmp/a2n --runner-url http://127.0.0.1:8485
+cd web && npm ci && AUDIO2NOTE_API_TOKEN=dev-token-0123456789 npm run dev
+```
+
+This uses your real config, so jobs write to your vault. `AUDIO2NOTE_PLAUD_URL` points the Plaud client at a stand-in server.

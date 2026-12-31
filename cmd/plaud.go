@@ -1,10 +1,10 @@
 package cmd
 
 import (
-	"audio2note/internal/audiostitch"
 	"audio2note/internal/config"
 	"audio2note/internal/pipeline"
 	"audio2note/internal/plaud"
+	"audio2note/internal/plaudflow"
 	"audio2note/internal/plaudpicker"
 	"bufio"
 	"context"
@@ -12,18 +12,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 )
-
-// defaultPlaudNameRegex matches Plaud's default `YYYY-MM-DD HH:MM:SS`
-// filenames. When the file's name doesn't match, the user already renamed it
-// and we leave it alone (see renamePlaudFiles).
-var defaultPlaudNameRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$`)
 
 const plaudSetupInstructions = `To get your Plaud bearer token:
   1. Open https://web.plaud.ai in your browser and sign in.
@@ -31,6 +23,9 @@ const plaudSetupInstructions = `To get your Plaud bearer token:
   3. Find the key "pld_session.tokens" and copy the value of its "token" field.
 
 `
+
+// logStdout prints one plaudflow progress line.
+func logStdout(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 
 func newPlaudCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -104,39 +99,9 @@ func runPlaud(
 		return err
 	}
 	if !f.noRename && !f.transcribeOnly {
-		renamePlaudFiles(ctx, client, selected, result.Title)
+		plaudflow.Rename(ctx, client, selected, result.Title, logStdout)
 	}
 	return nil
-}
-
-// renamePlaudFiles updates the filename on each selected Plaud recording to a
-// summarizer-produced title. Best-effort: an empty title, a file that's
-// already been manually renamed, or a per-file API error each surface as a
-// warning line — they never abort the command. Multi-file selections get
-// `(part N/M)` suffixes so the stitched recording is still discoverable as a
-// group.
-func renamePlaudFiles(
-	ctx context.Context, client plaud.Client, selected []plaud.File, title string,
-) {
-	if title == "" {
-		fmt.Println("→ summarizer did not produce a title, skipping Plaud rename")
-		return
-	}
-	for i, f := range selected {
-		if !defaultPlaudNameRegex.MatchString(f.Filename) {
-			fmt.Printf("→ Plaud file %q already renamed, skipping\n", f.Filename)
-			continue
-		}
-		newName := title
-		if len(selected) > 1 {
-			newName = fmt.Sprintf("%s (part %d/%d)", title, i+1, len(selected))
-		}
-		if err := client.RenameFile(ctx, f.ID, newName); err != nil {
-			fmt.Printf("→ couldn't rename Plaud file %s: %v\n", f.Filename, err)
-			continue
-		}
-		fmt.Printf("→ renamed Plaud file %s → %q\n", f.Filename, newName)
-	}
 }
 
 // runPlaudAfterPick downloads what's needed based on the flag combination,
@@ -168,14 +133,14 @@ func runPlaudAfterPick(
 			return pipeline.Options{}, err
 		}
 	} else {
-		path, err := downloadAndMaybeStitch(ctx, client, selected, workDir)
+		path, err := plaudflow.Download(ctx, client, selected, workDir, logStdout)
 		if err != nil {
 			return pipeline.Options{}, err
 		}
 		audioPath = path
 	}
 
-	highlights, err := fetchAllPlaudHighlights(ctx, client, selected)
+	highlights, err := plaudflow.Highlights(ctx, client, selected, logStdout)
 	if err != nil {
 		return pipeline.Options{}, err
 	}
@@ -231,114 +196,6 @@ func resolveSummarizeOnlyTranscript(
 		return fmt.Errorf("transcript file: %w", statErr)
 	}
 	return nil
-}
-
-// downloadAndMaybeStitch downloads every selected recording into workDir and,
-// if there's more than one, stitches them into a single mp3/ogg via ffmpeg.
-// Returns the absolute path of the file the transcriber should consume.
-func downloadAndMaybeStitch(
-	ctx context.Context, client plaud.Client, selected []plaud.File, workDir string,
-) (string, error) {
-	if len(selected) == 1 {
-		only := selected[0]
-		tmpPath := filepath.Join(workDir, "plaud-"+string(only.ID)+only.Extension)
-		fmt.Printf("→ downloading recording for %s → %s\n", only.Filename, tmpPath)
-		path, err := client.DownloadRecording(ctx, only.ID, tmpPath)
-		if err != nil {
-			return "", fmt.Errorf("download recording: %w", err)
-		}
-		return path, nil
-	}
-
-	ext := selected[0].Extension
-	for _, f := range selected[1:] {
-		if f.Extension != ext {
-			return "", fmt.Errorf("cannot stitch recordings with mismatched formats: %s (%s) and %s (%s)", selected[0].Filename, ext, f.Filename, f.Extension)
-		}
-	}
-
-	paths := make([]string, len(selected))
-	for i, f := range selected {
-		tmpPath := filepath.Join(workDir, "plaud-"+string(f.ID)+f.Extension)
-		fmt.Printf("→ downloading recording %d/%d: %s → %s\n", i+1, len(selected), f.Filename, tmpPath)
-		p, err := client.DownloadRecording(ctx, f.ID, tmpPath)
-		if err != nil {
-			return "", fmt.Errorf("download recording %s: %w", f.Filename, err)
-		}
-		paths[i] = p
-	}
-
-	stitched := filepath.Join(workDir, "stitched"+ext)
-	fmt.Printf("→ stitching %d recordings → %s\n", len(paths), stitched)
-	if err := audiostitch.Stitch(ctx, paths, stitched); err != nil {
-		return "", err
-	}
-	return stitched, nil
-}
-
-// fetchAllPlaudHighlights pulls highlights for every selected recording in
-// order and merges them into a single timeline, adding the cumulative
-// duration of earlier recordings to each highlight so the offsets line up
-// with the stitched audio.
-func fetchAllPlaudHighlights(
-	ctx context.Context, client plaud.Client, selected []plaud.File,
-) ([]time.Duration, error) {
-	perFile := make([][]time.Duration, len(selected))
-	for i, f := range selected {
-		hl, err := fetchPlaudHighlights(ctx, client, f)
-		if err != nil {
-			return nil, err
-		}
-		perFile[i] = hl
-	}
-	return offsetHighlights(selected, perFile), nil
-}
-
-// offsetHighlights merges per-file highlight slices into one timeline by
-// adding the cumulative duration of earlier files. Pure function — easy to
-// test independently of the Plaud client.
-func offsetHighlights(selected []plaud.File, perFile [][]time.Duration) []time.Duration {
-	if len(selected) == 0 {
-		return nil
-	}
-	var total int
-	for _, hl := range perFile {
-		total += len(hl)
-	}
-	if total == 0 {
-		return nil
-	}
-	out := make([]time.Duration, 0, total)
-	var offset time.Duration
-	for i, f := range selected {
-		for _, h := range perFile[i] {
-			out = append(out, offset+h)
-		}
-		offset += f.Duration
-	}
-	return out
-}
-
-// fetchPlaudHighlights gets the user-marked highlight timestamps for one
-// recording. Failures are non-fatal: a warning is printed and the caller
-// proceeds without highlights for that recording.
-func fetchPlaudHighlights(
-	ctx context.Context, client plaud.Client, f plaud.File,
-) ([]time.Duration, error) {
-	hl, err := client.GetHighlights(ctx, f.ID)
-	if err != nil {
-		fmt.Printf("→ couldn't fetch highlights for %s: %v (proceeding without)\n", f.Filename, err)
-		return nil, nil
-	}
-	if len(hl) == 0 {
-		return nil, nil
-	}
-	fmt.Printf("→ got %d highlight(s) for %s\n", len(hl), f.Filename)
-	out := make([]time.Duration, len(hl))
-	for i, h := range hl {
-		out[i] = time.Duration(h)
-	}
-	return out, nil
 }
 
 func newPlaudAuthCmd() *cobra.Command {

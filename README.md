@@ -16,6 +16,8 @@ Audio comes from either local files (`audio2note run <file>...`) or your [Plaud]
 
 Adding an adapter is a one-file change — see [Adding an adapter](#adding-an-adapter).
 
+There is also a [web app](docs/web-app.md) that runs the Plaud flow from a browser, with the work done on a Mac.
+
 ## Prerequisites
 
 You need Go, one transcriber, and one summarizer; everything else is feature-specific. The default `audio2note run <file>` uses **macwhisper + claudecode**, so install those two for the quickest start.

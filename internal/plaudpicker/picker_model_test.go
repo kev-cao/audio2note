@@ -17,6 +17,13 @@ type fakePager struct {
 	listFilesCalls int
 }
 
+func (f *fakePager) ListPageBasic(context.Context, string) ([]plaud.File, string, error) {
+	return nil, "", nil
+}
+func (f *fakePager) WithDetails(_ context.Context, files []plaud.File) ([]plaud.File, error) {
+	return files, nil
+}
+
 func (f *fakePager) ListPage(_ context.Context, cursor string) ([]plaud.File, string, error) {
 	f.listPageCalls++
 	p := f.pages[cursor]

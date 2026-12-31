@@ -1,0 +1,7 @@
+.git
+.claude
+bin
+audio2note
+web/node_modules
+web/dist
+deploy/*/.env

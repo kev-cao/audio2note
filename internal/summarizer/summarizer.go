@@ -43,6 +43,10 @@ type Input struct {
 	// adapters return an empty Result.Title (with nil error) when capture
 	// fails, so a busted title never aborts a successful summarization.
 	RequestTitle bool
+	// RequestNotePath asks the adapter to report where it wrote the notes in
+	// Result.NotePath. Best-effort like RequestTitle, and only honored together
+	// with it.
+	RequestNotePath bool
 }
 
 // Result reports values the summarizer produced alongside the notes file.
@@ -51,6 +55,9 @@ type Result struct {
 	// Input.RequestTitle was true. Empty otherwise, or when title capture
 	// failed (best-effort — see Input.RequestTitle).
 	Title string
+	// NotePath is where the model says it wrote the notes, when
+	// Input.RequestNotePath was true. Unverified: check it before use.
+	NotePath string
 }
 
 type Summarizer interface {

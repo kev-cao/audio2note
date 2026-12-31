@@ -50,6 +50,8 @@ type Options struct {
 	// its notes; the title shows up on the returned Result. Callers that
 	// don't want a title (root command) leave this false.
 	RequestTitle bool
+	// RequestNotePath asks the summarizer to report where it wrote the notes.
+	RequestNotePath bool
 }
 
 // Result reports values produced during the pipeline that callers may need
@@ -58,6 +60,9 @@ type Result struct {
 	// Title is the summarizer-produced meeting title when Options.RequestTitle
 	// was true and the adapter successfully captured one. Empty otherwise.
 	Title string
+	// NotePath is where the summarizer says it wrote the notes, when
+	// Options.RequestNotePath was true. See summarizer.Result.NotePath.
+	NotePath string
 }
 
 func Run(ctx context.Context, opts Options) (Result, error) {
@@ -96,21 +101,23 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 		fmt.Printf("→ summarizing %s with %s\n", opts.TranscriptFile, opts.Summarizer.Name())
 		in := summarizer.Input{
-			TranscriptFile: opts.TranscriptFile,
-			OutputFile:     opts.OutputFile,
-			ObsidianVault:  opts.ObsidianVault,
-			ExtraArgs:      opts.SummarizerArgs,
-			NoDefaults:     opts.SummarizerNoDefaults,
-			ExtraPrompt:    opts.ExtraPrompt,
-			BasePrompt:     opts.BasePrompt,
-			Highlights:     opts.Highlights,
-			RequestTitle:   opts.RequestTitle,
+			TranscriptFile:  opts.TranscriptFile,
+			OutputFile:      opts.OutputFile,
+			ObsidianVault:   opts.ObsidianVault,
+			ExtraArgs:       opts.SummarizerArgs,
+			NoDefaults:      opts.SummarizerNoDefaults,
+			ExtraPrompt:     opts.ExtraPrompt,
+			BasePrompt:      opts.BasePrompt,
+			Highlights:      opts.Highlights,
+			RequestTitle:    opts.RequestTitle,
+			RequestNotePath: opts.RequestNotePath,
 		}
 		sumRes, err := opts.Summarizer.Summarize(ctx, in)
 		if err != nil {
 			return Result{}, fmt.Errorf("summarize: %w", err)
 		}
 		result.Title = sumRes.Title
+		result.NotePath = sumRes.NotePath
 	}
 	return result, nil
 }

@@ -18,6 +18,9 @@ import (
 // blob's `structured_output` field with `{"title": "..."}`.
 const titleSchema = `{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}`
 
+// titleAndPathSchema additionally asks where the notes file was written.
+const titleAndPathSchema = `{"type":"object","properties":{"title":{"type":"string"},"notePath":{"type":"string","description":"Absolute path of the notes file you wrote"}},"required":["title","notePath"]}`
+
 type ClaudeCode struct{}
 
 func (ClaudeCode) Name() string { return "claudecode" }
@@ -44,7 +47,11 @@ func (ClaudeCode) Summarize(ctx context.Context, in summarizer.Input) (summarize
 		// structured_output populated by --json-schema. We avoid stream-json
 		// because its live event stream is mostly tool-call noise (Read /
 		// Write / Bash) that isn't useful to surface.
-		args = append(args, "--output-format", "json", "--json-schema", titleSchema)
+		schema := titleSchema
+		if in.RequestNotePath {
+			schema = titleAndPathSchema
+		}
+		args = append(args, "--output-format", "json", "--json-schema", schema)
 	}
 	args = append(args, in.ExtraArgs...)
 	cmd := exec.CommandContext(ctx, "claude", args...)
@@ -75,7 +82,7 @@ func (ClaudeCode) Summarize(ctx context.Context, in summarizer.Input) (summarize
 	if text != "" {
 		fmt.Println(text)
 	}
-	return summarizer.Result{Title: title}, nil
+	return summarizer.Result{Title: title, NotePath: parseNotePath(body)}, nil
 }
 
 // parseResult unmarshals claude's --output-format json result blob and pulls
@@ -88,6 +95,16 @@ func parseResult(body []byte) (text, title string) {
 		return "", ""
 	}
 	return r.Result, r.StructuredOutput.Title
+}
+
+// parseNotePath pulls the notes file's path out of the result blob, or ""
+// when it wasn't requested or reported.
+func parseNotePath(body []byte) string {
+	var r resultBlob
+	if err := json.Unmarshal(body, &r); err != nil {
+		return ""
+	}
+	return r.StructuredOutput.NotePath
 }
 
 // runError wraps a failed claude run's error with the message from its
@@ -106,7 +123,8 @@ func runError(err error, body []byte) error {
 type resultBlob struct {
 	Result           string `json:"result"`
 	StructuredOutput struct {
-		Title string `json:"title"`
+		Title    string `json:"title"`
+		NotePath string `json:"notePath"`
 	} `json:"structured_output"`
 }
 

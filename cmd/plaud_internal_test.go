@@ -21,19 +21,19 @@ type richFakePlaud struct {
 	getHighlightsCalls      int
 	highlights              []plaud.Highlight
 	highlightsErr           error
-	renameCalls             []renameCall
-	renameErr               error
-}
-
-type renameCall struct {
-	id      plaud.ID
-	newName string
 }
 
 func (r *richFakePlaud) Validate(context.Context) error                  { return nil }
 func (r *richFakePlaud) ListFiles(context.Context) ([]plaud.File, error) { return nil, nil }
 func (r *richFakePlaud) ListPage(context.Context, string) ([]plaud.File, string, error) {
 	return nil, "", nil
+}
+
+func (r *richFakePlaud) ListPageBasic(context.Context, string) ([]plaud.File, string, error) {
+	return nil, "", nil
+}
+func (r *richFakePlaud) WithDetails(_ context.Context, files []plaud.File) ([]plaud.File, error) {
+	return files, nil
 }
 
 func (r *richFakePlaud) DownloadRecording(
@@ -61,10 +61,7 @@ func (r *richFakePlaud) GetHighlights(context.Context, plaud.ID) ([]plaud.Highli
 	return r.highlights, r.highlightsErr
 }
 
-func (r *richFakePlaud) RenameFile(_ context.Context, id plaud.ID, newName string) error {
-	r.renameCalls = append(r.renameCalls, renameCall{id: id, newName: newName})
-	return r.renameErr
-}
+func (r *richFakePlaud) RenameFile(context.Context, plaud.ID, string) error { return nil }
 
 func sampleFile() plaud.File {
 	return plaud.File{ID: "abc123", Filename: "Sample", Extension: ".mp3"}
@@ -252,60 +249,6 @@ func TestRunPlaudAfterPick_SummarizeOnly_MultiFetchesHighlightsForAll(t *testing
 	// offset by file A's 60s duration → [5s, 65s].
 	if len(opts.Highlights) != 2 || opts.Highlights[0] != 5*time.Second || opts.Highlights[1] != 65*time.Second {
 		t.Errorf("opts.Highlights = %v, want [5s 65s]", opts.Highlights)
-	}
-}
-
-func TestOffsetHighlights(t *testing.T) {
-	f := func(d time.Duration) plaud.File { return plaud.File{Duration: d} }
-	tests := []struct {
-		name     string
-		selected []plaud.File
-		perFile  [][]time.Duration
-		want     []time.Duration
-	}{
-		{
-			name:     "empty",
-			selected: nil,
-			perFile:  nil,
-			want:     nil,
-		},
-		{
-			name:     "single file passes highlights through",
-			selected: []plaud.File{f(60 * time.Second)},
-			perFile:  [][]time.Duration{{10 * time.Second, 30 * time.Second}},
-			want:     []time.Duration{10 * time.Second, 30 * time.Second},
-		},
-		{
-			name:     "two files, second offset by first's duration",
-			selected: []plaud.File{f(60 * time.Second), f(40 * time.Second)},
-			perFile:  [][]time.Duration{{10 * time.Second}, {5 * time.Second, 20 * time.Second}},
-			want:     []time.Duration{10 * time.Second, 65 * time.Second, 80 * time.Second},
-		},
-		{
-			name:     "empty middle file still offsets later files",
-			selected: []plaud.File{f(30 * time.Second), f(20 * time.Second), f(10 * time.Second)},
-			perFile:  [][]time.Duration{{5 * time.Second}, nil, {1 * time.Second}},
-			want:     []time.Duration{5 * time.Second, 51 * time.Second},
-		},
-		{
-			name:     "all empty returns nil",
-			selected: []plaud.File{f(60 * time.Second), f(40 * time.Second)},
-			perFile:  [][]time.Duration{nil, nil},
-			want:     nil,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := offsetHighlights(tc.selected, tc.perFile)
-			if len(got) != len(tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Errorf("got[%d] = %v, want %v", i, got[i], tc.want[i])
-				}
-			}
-		})
 	}
 }
 

@@ -32,7 +32,7 @@ func TestListFiles_ParsesAndSendsAuth(t *testing.T) {
 	h.HandleFunc("/file-app/v4/recordings/all", func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		_, _ = w.Write([]byte(`{"status":0,"data":{"items":[
-			{"file_id":"of_abc123","name":"meeting","duration_ms":226000},
+			{"file_id":"of_abc123","name":"meeting","duration_ms":226000,"created_at_show_ms":1796932954000},
 			{"file_id":"of_def456","name":"standup","duration_ms":1500}
 		],"next_cursor":""}}`))
 	})
@@ -63,6 +63,9 @@ func TestListFiles_ParsesAndSendsAuth(t *testing.T) {
 	}
 	if files[0].ID != "of_abc123" || files[0].Filename != "meeting" {
 		t.Errorf("files[0] = %+v", files[0])
+	}
+	if want := time.UnixMilli(1796932954000); !files[0].CreatedAt.Equal(want) || !files[1].CreatedAt.IsZero() {
+		t.Errorf("CreatedAt = %v, %v; want %v and zero", files[0].CreatedAt, files[1].CreatedAt, want)
 	}
 	if files[0].Extension != ".mp3" {
 		t.Errorf("files[0].Extension = %q, want %q", files[0].Extension, ".mp3")

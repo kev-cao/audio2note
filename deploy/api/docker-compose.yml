@@ -1,0 +1,28 @@
+# The API server. Runs on a Mac. Transcription itself runs natively: see
+# install-runner.sh. Settings come from .env (copy .env.example).
+name: audio2note
+
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/api/Dockerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    environment:
+      AUDIO2NOTE_API_TOKEN: ${AUDIO2NOTE_API_TOKEN:?set it in .env}
+      AUDIO2NOTE_PASSWORD: ${AUDIO2NOTE_PASSWORD:?set it in .env}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - data:/data
+      # Shared with the audio2note command, and editable from the web app.
+      - ${HOME}/.audio2note:/home/node/.audio2note
+      # Same path inside and out, so the vault setting works in both places.
+      - ${VAULT_PATH:?set it in .env}:${VAULT_PATH}
+      - ${SKILLS_PATH:-./skills}:/skills:ro
+
+volumes:
+  data:

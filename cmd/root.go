@@ -71,7 +71,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "audio2note",
 		Short: "Transcribe one or more audio files and summarize them into meeting notes.",
 	}
-	cmd.AddCommand(newRunCmd(), newPlaudCmd(), newConfigCmd())
+	cmd.AddCommand(newRunCmd(), newPlaudCmd(), newConfigCmd(), newRunnerCmd(), newServeCmd())
 	return cmd
 }
 

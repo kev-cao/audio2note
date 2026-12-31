@@ -1,0 +1,26 @@
+# The web app. Runs on any Docker host. It joins proxy-net and publishes no ports; add this
+# to the main Caddyfile:
+#
+#   audio2note.nas.kevincao.dev {
+#       reverse_proxy audio2note-web:8080
+#   }
+name: audio2note-web
+
+services:
+  audio2note-web:
+    build:
+      context: ../..
+      dockerfile: deploy/web/Dockerfile
+    container_name: audio2note-web
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs: [/tmp, /data, /config]
+    environment:
+      AUDIO2NOTE_API_URL: ${AUDIO2NOTE_API_URL:?set it in .env}
+      AUDIO2NOTE_API_TOKEN: ${AUDIO2NOTE_API_TOKEN:?set it in .env}
+    networks: [proxy-net]
+
+networks:
+  proxy-net:
+    external: true

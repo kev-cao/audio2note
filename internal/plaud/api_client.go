@@ -46,7 +46,29 @@ func NewClient() (Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load plaud token: %w", err)
 	}
-	return newAPIClient(token, defaultHost), nil
+	return NewClientWithToken(token), nil
+}
+
+// NewClientWithToken builds a Client for an explicit token, e.g. to check one
+// before saving it.
+func NewClientWithToken(token string) Client {
+	host := defaultHost
+	// Development only: point at a stand-in for the Plaud API.
+	if h := os.Getenv("AUDIO2NOTE_PLAUD_URL"); h != "" {
+		host = h
+	}
+	return newAPIClient(strings.TrimSpace(token), host)
+}
+
+// HTTPError is a non-2xx answer from the Plaud API.
+type HTTPError struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("plaud %s %s: http %d: %s", e.Method, e.Path, e.Status, e.Body)
 }
 
 // newAPIClient is unexported so tests can point the client at a httptest URL.
@@ -79,26 +101,51 @@ func (c *apiClient) ListFiles(ctx context.Context) ([]File, error) {
 		}
 		cursor = next
 	}
-	return c.fillDetails(ctx, items)
+	return c.WithDetails(ctx, toFiles(items))
 }
 
 // ListPage returns one page of recordings and the cursor for the next page.
 func (c *apiClient) ListPage(ctx context.Context, cursor string) ([]File, string, error) {
-	items, next, err := c.fetchPage(ctx, cursor)
+	files, next, err := c.ListPageBasic(ctx, cursor)
 	if err != nil {
 		return nil, "", err
 	}
-	files, err := c.fillDetails(ctx, items)
+	files, err = c.WithDetails(ctx, files)
 	if err != nil {
 		return nil, "", err
 	}
 	return files, next, nil
 }
 
+// ListPageBasic returns one page using only the list request.
+func (c *apiClient) ListPageBasic(ctx context.Context, cursor string) ([]File, string, error) {
+	items, next, err := c.fetchPage(ctx, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	return toFiles(items), next, nil
+}
+
 type listItem struct {
 	FileID     string `json:"file_id"`
 	Name       string `json:"name"`
 	DurationMS int64  `json:"duration_ms"`
+	CreatedMS  int64  `json:"created_at_show_ms"`
+}
+
+func toFiles(items []listItem) []File {
+	files := make([]File, len(items))
+	for i, it := range items {
+		files[i] = File{
+			ID:       ID(it.FileID),
+			Filename: it.Name,
+			Duration: time.Duration(it.DurationMS) * time.Millisecond,
+		}
+		if it.CreatedMS > 0 {
+			files[i].CreatedAt = time.UnixMilli(it.CreatedMS)
+		}
+	}
+	return files
 }
 
 // fetchPage GETs a single page of recordings starting at cursor ("" for the
@@ -120,20 +167,15 @@ func (c *apiClient) fetchPage(ctx context.Context, cursor string) ([]listItem, s
 	return resp.Data.Items, resp.Data.NextCursor, nil
 }
 
-// fillDetails turns list items into Files, fetching each recording's detail
-// concurrently to populate the fields the list payload omits (HasTranscript and
-// the audio extension). Fails if any detail fetch fails.
-func (c *apiClient) fillDetails(ctx context.Context, items []listItem) ([]File, error) {
-	files := make([]File, len(items))
-	errs := make([]error, len(items))
+// WithDetails returns a copy of files with the fields the list payload omits
+// (HasTranscript and the audio extension), fetching each recording's detail
+// concurrently. Fails if any detail fetch fails.
+func (c *apiClient) WithDetails(ctx context.Context, in []File) ([]File, error) {
+	files := append([]File(nil), in...)
+	errs := make([]error, len(files))
 	sem := make(chan struct{}, listDetailConcurrency)
 	var wg sync.WaitGroup
-	for i, it := range items {
-		files[i] = File{
-			ID:       ID(it.FileID),
-			Filename: it.Name,
-			Duration: time.Duration(it.DurationMS) * time.Millisecond,
-		}
+	for i := range files {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -370,7 +412,7 @@ func (c *apiClient) doAPIWithBody(
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("plaud %s %s: http %d: %s", method, path, resp.StatusCode, string(respBody))
+		return &HTTPError{Method: method, Path: path, Status: resp.StatusCode, Body: string(respBody)}
 	}
 	var envelope struct {
 		Status int    `json:"status"`

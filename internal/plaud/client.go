@@ -17,6 +17,7 @@ type File struct {
 	Extension     string // ".mp3", ".ogg", etc. — derived from the storage name
 	Duration      time.Duration
 	HasTranscript bool
+	CreatedAt     time.Time // when the recording was made; zero if Plaud didn't say
 }
 
 // Highlight is a user-marked moment in a recording, expressed as an offset
@@ -38,6 +39,13 @@ type Client interface {
 	// ListPage returns one page of recordings starting at cursor ("" for the
 	// first page) and the cursor for the next page ("" when there are no more).
 	ListPage(ctx context.Context, cursor string) (files []File, nextCursor string, err error)
+
+	// ListPageBasic is ListPage without the per-recording detail requests:
+	// Extension and HasTranscript are left empty. One request per page.
+	ListPageBasic(ctx context.Context, cursor string) (files []File, nextCursor string, err error)
+
+	// WithDetails returns files with Extension and HasTranscript filled in.
+	WithDetails(ctx context.Context, files []File) ([]File, error)
 
 	// DownloadRecording downloads the audio for the given recording to
 	// outputFilePath and returns the absolute path on disk.
