@@ -28,10 +28,13 @@ const (
 
 type fakePlaud struct {
 	plaud.Client
-	mu      sync.Mutex
-	listErr error
-	badAuth bool
-	renamed map[plaud.ID]string
+	mu       sync.Mutex
+	listErr  error
+	badAuth  bool
+	renamed  map[plaud.ID]string
+	trash    []plaud.TrashItem
+	trashErr error
+	onTrash  func()
 }
 
 func (f *fakePlaud) Validate(context.Context) error {
@@ -69,6 +72,31 @@ func (f *fakePlaud) RenameFile(_ context.Context, id plaud.ID, name string) erro
 	defer f.mu.Unlock()
 	f.renamed[id] = name
 	return nil
+}
+
+func (f *fakePlaud) TrashFiles(_ context.Context, ids []plaud.ID) error {
+	if f.onTrash != nil {
+		f.onTrash()
+	}
+	if f.trashErr != nil {
+		return f.trashErr
+	}
+	for _, id := range ids {
+		f.trash = append(f.trash, plaud.TrashItem{NodeID: "n-" + string(id), Files: []plaud.File{{ID: id, Filename: "2026-12-31 10:00:00"}}})
+	}
+	return nil
+}
+func (f *fakePlaud) ListTrash(context.Context) ([]plaud.TrashItem, error) {
+	return slices.Clone(f.trash), f.listErr
+}
+func (f *fakePlaud) RestoreTrash(_ context.Context, item plaud.TrashItem) error {
+	if f.trashErr == nil {
+		f.trash = slices.DeleteFunc(f.trash, func(t plaud.TrashItem) bool { return t.NodeID == item.NodeID })
+	}
+	return f.trashErr
+}
+func (f *fakePlaud) DeleteTrash(ctx context.Context, item plaud.TrashItem) error {
+	return f.RestoreTrash(ctx, item)
 }
 
 type fakeTranscriber struct {
@@ -462,6 +490,130 @@ func TestClaudeModel(t *testing.T) {
 	e.call("PATCH", "/v1/config", `{"claudeModel":""}`, 200, nil)
 	if e.call("GET", "/v1/config", "", 200, &got); got.ClaudeModel != "" {
 		t.Errorf("after going back to default = %q", got.ClaudeModel)
+	}
+}
+
+func TestTrash(t *testing.T) {
+	e := setup(t)
+	note, trashedNote := filepath.Join(e.vault, "Planning.md"), filepath.Join(e.vault, ".trash", "Planning.md")
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	idle := func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			e.srv.mu.Lock()
+			id := e.srv.runningID
+			e.srv.mu.Unlock()
+			if id == "" {
+				return
+			}
+		}
+	}
+	job := e.wait(e.create(`{"recordingIds":["a"]}`).ID, Done)
+	idle()
+	withNote := `{"recordingIds":["a"],"trashNoteOf":"` + job.ID + `"}`
+
+	// Plaud refusing leaves everything as it was, including the note. Nothing
+	// can start on the recording meanwhile.
+	e.plaud.trashErr = errors.New("plaud is down")
+	e.plaud.onTrash = func() {
+		if exists(note) {
+			t.Error("the note wasn't moved before Plaud was asked")
+		}
+		e.call("POST", "/v1/jobs", `{"recordingIds":["a"]}`, 409, nil)
+		e.call("POST", "/v1/jobs/"+job.ID+"/retry", `{}`, 409, nil)
+		e.call("DELETE", "/v1/recordings", `{"recordingIds":["a"]}`, 409, nil)
+	}
+	e.call("DELETE", "/v1/recordings", withNote, 502, nil)
+	if !exists(note) || exists(trashedNote) {
+		t.Error("the note wasn't put back")
+	}
+	e.plaud.trashErr, e.plaud.onTrash = nil, nil
+
+	// Trashing keeps the job, and restoring brings the note back too.
+	ch := make(chan event, 9)
+	e.srv.mu.Lock()
+	e.srv.listeners[ch] = true
+	e.srv.mu.Unlock()
+	e.call("DELETE", "/v1/recordings", withNote, 200, nil)
+	if exists(note) || !exists(trashedNote) || !exists(e.srv.transcriptPath(job.ID)) {
+		t.Error("trashing should move the note and keep the transcript")
+	}
+	e.call("POST", "/v1/jobs", `{"recordingIds":["a"]}`, 400, nil)
+	var trash struct{ Items []trashView }
+	e.call("GET", "/v1/trash", "", 200, &trash)
+	if len(trash.Items) != 1 || len(trash.Items[0].Recordings) != 1 || trash.Items[0].Recordings[0].Job.Title != "Planning" {
+		t.Fatalf("trash = %+v", trash)
+	}
+	e.call("POST", "/v1/trash/nope/restore", `{}`, 404, nil)
+	e.call("POST", "/v1/trash/n-a/restore", `{}`, 200, nil)
+	if !exists(note) || exists(trashedNote) {
+		t.Error("restoring didn't bring the note back")
+	}
+	var names []string
+	for len(ch) > 0 {
+		names = append(names, (<-ch).name)
+	}
+	if !slices.Contains(names, "trashed") || !slices.Contains(names, "restored") {
+		t.Errorf("events = %v", names)
+	}
+
+	// Without asking, the note stays put, and permanent deletion leaves it
+	// alone while erasing the transcript and history.
+	e.call("GET", "/v1/recordings", "", 200, nil)
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["a"]}`, 200, nil)
+	e.plaud.trashErr = errors.New("plaud is down")
+	e.call("DELETE", "/v1/trash/n-a", `{}`, 502, nil)
+	e.call("GET", "/v1/jobs/"+job.ID, "", 200, nil)
+	e.plaud.trashErr = nil
+	e.call("DELETE", "/v1/trash/n-a", `{}`, 200, nil)
+	if !exists(note) || exists(e.srv.jobDir(job.ID)) {
+		t.Error("deleting for good should keep the note and erase the transcript")
+	}
+	e.start()
+	e.call("GET", "/v1/jobs/"+job.ID, "", 404, nil)
+	e.call("DELETE", "/v1/trash/n-a", `{}`, 404, nil)
+
+	// A combined job lasts until its last recording is erased, even across restarts.
+	combined := Job{ID: "combined", Recordings: []Recording{{ID: "a"}, {ID: "b"}}, State: Done, CreatedAt: time.Now()}
+	if err := e.srv.store.saveJob(combined); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.call("GET", "/v1/recordings", "", 200, nil)
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["a","b"]}`, 200, nil)
+	e.call("DELETE", "/v1/trash/n-a", `{}`, 200, nil)
+	e.start()
+	e.call("GET", "/v1/jobs/combined", "", 200, nil)
+	e.call("DELETE", "/v1/trash/n-b", `{}`, 200, nil)
+	e.call("GET", "/v1/jobs/combined", "", 404, nil)
+
+	// A job in progress has to be cancelled first.
+	e.tr.mu.Lock()
+	e.tr.block = true
+	e.tr.mu.Unlock()
+	busy := e.create(`{"recordingIds":["b"]}`)
+	e.wait(busy.ID, Transcribing)
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["b"]}`, 409, nil)
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":[]}`, 400, nil)
+	if len(e.plaud.trash) != 0 {
+		t.Errorf("trash = %v", e.plaud.trash)
+	}
+}
+
+func TestTrashNoteKeepsOlderOne(t *testing.T) {
+	e := setup(t)
+	for _, want := range []string{"Note.md", "Note 1.md"} {
+		if err := os.WriteFile(filepath.Join(e.vault, "Note.md"), []byte(want), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := trashNote("Note.md"); err != nil || got != filepath.Join(".trash", want) {
+			t.Errorf("trashNote = %q, %v, want %q", got, err, want)
+		}
+	}
+	if got, err := trashNote("Note.md"); got != "" || err != nil {
+		t.Errorf("missing note = %q, %v", got, err)
+	}
+	if got, _ := trashNote("../data/audio2note.db"); got != "" {
+		t.Errorf("moved a file outside the vault to %q", got)
 	}
 }
 

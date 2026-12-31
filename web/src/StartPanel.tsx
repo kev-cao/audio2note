@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { api, type Job, type RecordingItem } from "./api";
+import { DeleteButton } from "./DeleteButton";
 import { day, length, recordingTitle, time, total, when } from "./format";
 import { ExtraInstructions } from "./prompts";
 
-export function StartPanel({ recordings, onStarted }: { recordings: RecordingItem[]; onStarted: (job: Job) => void }) {
+export function StartPanel({ recordings, onStarted, onTrashed }: {
+  recordings: RecordingItem[]; onStarted: (job: Job) => void; onTrashed: (recordingIds: string[]) => void;
+}) {
   const [reviewSpeakers, setReview] = useState(false);
   const [renameInPlaud, setRename] = useState(true);
   const [extraPrompt, setExtra] = useState("");
@@ -49,6 +52,7 @@ export function StartPanel({ recordings, onStarted }: { recordings: RecordingIte
         <button className="primary" onClick={start} disabled={busy}>
           {busy ? "Starting…" : many ? "Combine and summarize" : "Transcribe and summarize"}
         </button>
+        <DeleteButton recordings={recordings} onTrashed={onTrashed} />
       </div>
     </div>
   );

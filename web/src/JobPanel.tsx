@@ -2,11 +2,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, type Job, type Segment, type Speaker, type State } from "./api";
+import { DeleteButton } from "./DeleteButton";
 import { clock, noteBody, obsidianLink, when } from "./format";
 import { Icon } from "./Icon";
 import { ExtraInstructions } from "./prompts";
 
 interface Props { job: Job; onJob: (job: Job) => void }
+interface FinishedProps extends Props { onTrashed: (recordingIds: string[]) => void }
 
 /** Runs an action that answers with the updated job, tracking busy and error. */
 function useAction(onJob: (job: Job) => void) {
@@ -39,10 +41,10 @@ function useLoad<T>(load: () => Promise<T>, key: string) {
   return { data, error };
 }
 
-export function JobPanel({ job, onJob }: Props) {
+export function JobPanel({ job, onJob, onTrashed }: FinishedProps) {
   switch (job.state) {
-    case "done": return <Done job={job} onJob={onJob} />;
-    case "failed": case "cancelled": return <Stopped job={job} onJob={onJob} />;
+    case "done": return <Done job={job} onJob={onJob} onTrashed={onTrashed} />;
+    case "failed": case "cancelled": return <Stopped job={job} onJob={onJob} onTrashed={onTrashed} />;
     case "awaiting_speakers": return <Speakers job={job} onJob={onJob} />;
     default: return <Progress job={job} onJob={onJob} />;
   }
@@ -137,7 +139,7 @@ function SpeakerRow({ id, speaker, value, onChange }: { id: string; speaker: Spe
   );
 }
 
-function Stopped({ job, onJob }: Props) {
+function Stopped({ job, onJob, onTrashed }: FinishedProps) {
   const { busy, run, notice } = useAction(onJob);
   const [reading, setReading] = useState(false);
   const [extra, setExtra] = useState(job.options.extraPrompt);
@@ -154,13 +156,14 @@ function Stopped({ job, onJob }: Props) {
           {!failed ? "Start again" : job.hasTranscript ? "Try the summary again" : "Try again"}
         </button>
         {job.hasTranscript && <button onClick={() => setReading(!reading)}>{reading ? "Hide transcript" : "Read transcript"}</button>}
+        <DeleteButton recordings={job.recordings} job={job} onTrashed={onTrashed} />
       </div>
       {reading && <Transcript id={job.id} />}
     </div>
   );
 }
 
-function Done({ job, onJob }: Props) {
+function Done({ job, onJob, onTrashed }: FinishedProps) {
   const { busy, run, notice } = useAction(onJob);
   const [tab, setTab] = useState<"note" | "transcript">("note");
   const [again, setAgain] = useState(false);
@@ -171,6 +174,7 @@ function Done({ job, onJob }: Props) {
       <div className="actions">
         <a className="button primary" href={obsidianLink(job)}>Open in Obsidian</a>
         <button aria-expanded={again} onClick={() => setAgain(!again)}>Summarize again</button>
+        <DeleteButton recordings={job.recordings} job={job} onTrashed={onTrashed} />
       </div>
       {again && (
         <form className="panel" onSubmit={(e) => { e.preventDefault(); void run(() => api.retry(job.id, extra.trim())); }}>

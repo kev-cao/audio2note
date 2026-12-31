@@ -63,6 +63,12 @@ func (r *richFakePlaud) GetHighlights(context.Context, plaud.ID) ([]plaud.Highli
 
 func (r *richFakePlaud) RenameFile(context.Context, plaud.ID, string) error { return nil }
 
+func (r *richFakePlaud) TrashFiles(context.Context, []plaud.ID) error { return nil }
+
+func (r *richFakePlaud) ListTrash(context.Context) ([]plaud.TrashItem, error) { return nil, nil }
+func (r *richFakePlaud) RestoreTrash(context.Context, plaud.TrashItem) error  { return nil }
+func (r *richFakePlaud) DeleteTrash(context.Context, plaud.TrashItem) error   { return nil }
+
 func sampleFile() plaud.File {
 	return plaud.File{ID: "abc123", Filename: "Sample", Extension: ".mp3"}
 }

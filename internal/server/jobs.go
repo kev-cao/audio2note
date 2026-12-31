@@ -70,7 +70,7 @@ func (s *Server) update(id string, fn func(*Job) error) (Job, error) {
 		return Job{}, err
 	}
 	s.jobs[i] = j
-	s.publish(j)
+	s.publish(event{"job", j})
 	return j, nil
 }
 
@@ -110,6 +110,9 @@ func (s *Server) createJob(recs []Recording, opts Options) (Job, error) {
 	j := Job{ID: hex.EncodeToString(b), Recordings: recs, Options: opts, State: Queued, Stages: []Stage{}, CreatedAt: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isReserved(recs) {
+		return Job{}, fmt.Errorf("%w: one of these recordings is being deleted", errConflict)
+	}
 	for _, other := range s.jobs {
 		if other.State.finished() {
 			continue
@@ -124,7 +127,7 @@ func (s *Server) createJob(recs []Recording, opts Options) (Job, error) {
 		return Job{}, err
 	}
 	s.jobs = append(s.jobs, j)
-	s.publish(j)
+	s.publish(event{"job", j})
 	s.wake()
 	return j, nil
 }
@@ -135,6 +138,9 @@ func (s *Server) retry(id string, extraPrompt *string) (Job, error) {
 	j, err := s.update(id, func(j *Job) error {
 		if !j.State.finished() {
 			return fmt.Errorf("%w: this job is still in progress", errConflict)
+		}
+		if s.isReserved(j.Recordings) {
+			return fmt.Errorf("%w: this is being deleted", errConflict)
 		}
 		if extraPrompt != nil {
 			j.Options.ExtraPrompt = *extraPrompt

@@ -6,6 +6,7 @@ const paths = {
   ring: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z",
   back: "M15 5l-7 7 7 7",
   refresh: "M20 11a8 8 0 0 0-14.5-4L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4l1.5-1.5M20 20v-4.5h-4.5",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
 };
 export type IconName = keyof typeof paths;

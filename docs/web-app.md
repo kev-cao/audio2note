@@ -89,6 +89,15 @@ Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`,
 - Use real folders. Links that lead outside the skills folder don't work in the container.
 - Claude can't run commands or use the web while summarizing, because a transcript is untrusted text. Skills that need either won't fully work.
 
+## Deleting
+
+Delete moves a recording to Plaud's trash, after asking. The Trash page, next to Settings, lists everything in there, including what you deleted in Plaud itself.
+
+- **Restore** puts the recording back, with its note and transcript.
+- **Delete forever** erases the recording from Plaud and its transcript and history from the server. It can't be undone.
+
+Notes in your vault are kept unless you tick "Delete the note too", which moves the note to the vault's `.trash` folder. Nothing in the vault is ever erased. If you empty the trash in Plaud instead, the recordings' transcripts stay on the server.
+
 ## Updating
 
 Pull, then rerun steps 1 and 3 of the API setup and step 2 of the web app setup.
@@ -102,12 +111,15 @@ Every request except `/healthz` needs `Authorization: Bearer <token>`, and all b
 | `GET`, `POST`, `DELETE /v1/session` | Check whether you are signed in, sign in with `password`, or sign out |
 | `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine), and whether Claude's token was rejected or is about to expire |
 | `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q` |
+| `DELETE /v1/recordings` | Move `recordingIds` to Plaud's trash. `trashNoteOf` names a job whose note goes to the vault's `.trash` |
+| `GET /v1/trash` | What is in Plaud's trash |
+| `POST /v1/trash/{id}/restore`, `DELETE /v1/trash/{id}` | Restore an item, or delete it permanently |
 | `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `extraPrompt` |
 | `GET /v1/jobs/{id}` | One job |
 | `POST /v1/jobs/{id}/cancel`, `/retry` | Stop a job, or run it again from the saved transcript, optionally with a new `extraPrompt` |
 | `GET`, `PUT /v1/jobs/{id}/speakers` | Read speakers and quotes, or name them and continue |
 | `GET /v1/jobs/{id}/note`, `/transcript` | Read the results |
-| `GET /v1/events` | Live job updates (server-sent events) |
+| `GET /v1/events` | Live updates to jobs and the trash (server-sent events) |
 | `GET`, `PATCH /v1/config` | Read or change settings. The Plaud token can be set but is never returned |
 | `GET`, `POST /v1/prompts`, `PUT`, `DELETE /v1/prompts/{id}` | Saved prompts to reuse as extra instructions |
 | `GET`, `PUT /v1/skills` | List skills, or choose which are off |

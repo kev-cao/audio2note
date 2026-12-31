@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -261,6 +264,154 @@ func (c *apiClient) RenameFile(ctx context.Context, id ID, newName string) error
 	return c.doAPIWithBody(ctx, "PATCH", "/file-app/v4/nodes/rename/"+d.nodeID, body, &ignore)
 }
 
+func (c *apiClient) TrashFiles(ctx context.Context, ids []ID) error {
+	var items []nodeRef
+	for _, id := range ids {
+		d, err := c.getDetail(ctx, id)
+		var se *statusError
+		if errors.As(err, &se) && se.status == statusNotFound {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if d.nodeID == "" {
+			return fmt.Errorf("plaud: no node id for %s", id)
+		}
+		items = append(items, nodeRef{d.nodeID, d.version})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	// Without the flag, the folder Plaud keeps each recording in stays behind, empty.
+	return c.changeNodes(ctx, "DELETE", "trash", map[string]any{"items": items, "enable_move_parent_to_trash": true}, true)
+}
+
+func (c *apiClient) RestoreTrash(ctx context.Context, item TrashItem) error {
+	return c.changeNodes(ctx, "POST", "restore", map[string]any{"items": []nodeRef{{item.NodeID, item.Version}}}, false)
+}
+
+func (c *apiClient) DeleteTrash(ctx context.Context, item TrashItem) error {
+	return c.changeNodes(ctx, "DELETE", "delete", map[string]any{"items": []nodeRef{{item.NodeID, item.Version}}}, true)
+}
+
+// nodeRef names a file or folder; see RenameFile about the version.
+type nodeRef struct {
+	NodeID        string `json:"node_id"`
+	OriginVersion int64  `json:"origin_version"`
+}
+
+// changeNodes trashes, restores or deletes nodes. Plaud reports success even
+// when items fail, and lists those instead. missingOK ignores the ones that
+// don't exist.
+func (c *apiClient) changeNodes(ctx context.Context, method, action string, body any, missingOK bool) error {
+	var resp struct {
+		Data struct {
+			Failed []struct {
+				NodeID  string `json:"node_id"`
+				Code    string `json:"error_code"`
+				Message string `json:"error_message"`
+			} `json:"failed"`
+		} `json:"data"`
+	}
+	if err := c.doAPIWithBody(ctx, method, "/file-app/v4/nodes/"+action, body, &resp); err != nil {
+		return err
+	}
+	for _, f := range resp.Data.Failed {
+		if !missingOK || f.Code != strconv.Itoa(statusNotFound) {
+			return fmt.Errorf("plaud: %s %s: %s (%s)", action, f.NodeID, f.Message, f.Code)
+		}
+	}
+	return nil
+}
+
+func (c *apiClient) ListTrash(ctx context.Context) ([]TrashItem, error) {
+	nodes, err := c.trashContent(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]TrashItem, len(nodes))
+	errs := make([]error, len(nodes))
+	sem := make(chan struct{}, listDetailConcurrency)
+	var wg sync.WaitGroup
+	for i, n := range nodes {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var files []File
+			files, errs[i] = c.trashedFiles(ctx, n, 0)
+			items[i] = TrashItem{NodeID: n.NodeID, Version: n.VersionMS, Name: n.Name, TrashedAt: time.UnixMilli(n.TrashedMS), Files: files}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(items, func(a, b TrashItem) int { return b.TrashedAt.Compare(a.TrashedAt) })
+	return items, nil
+}
+
+type trashNode struct {
+	NodeID     string `json:"node_id"`
+	FileID     string `json:"file_id"` // empty for folders
+	Name       string `json:"name"`
+	DurationMS int64  `json:"duration_ms"`
+	CreatedMS  int64  `json:"created_at_show_ms"`
+	TrashedMS  int64  `json:"trashed_at_ms"`
+	VersionMS  int64  `json:"version_ms"`
+}
+
+// trashedFiles returns the recordings in n, looking through nested folders.
+func (c *apiClient) trashedFiles(ctx context.Context, n trashNode, depth int) ([]File, error) {
+	if n.FileID != "" {
+		return []File{{ID: ID(n.FileID), Filename: n.Name, Duration: time.Duration(n.DurationMS) * time.Millisecond, CreatedAt: time.UnixMilli(n.CreatedMS)}}, nil
+	}
+	if depth > 20 {
+		return nil, fmt.Errorf("plaud: folders in trash are nested too deeply")
+	}
+	nodes, err := c.trashContent(ctx, n.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	var files []File
+	for _, child := range nodes {
+		inner, err := c.trashedFiles(ctx, child, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, inner...)
+	}
+	return files, nil
+}
+
+// trashContent lists the trash itself, or a folder in it.
+func (c *apiClient) trashContent(ctx context.Context, folder string) ([]trashNode, error) {
+	var out []trashNode
+	for cursor := ""; ; {
+		q := url.Values{"scope": {"trash"}, "page_size": {"100"}}
+		if folder != "" {
+			q.Set("node_id", folder)
+		}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		var resp struct {
+			Data struct {
+				Items []trashNode `json:"items"`
+				Next  string      `json:"next_cursor"`
+			} `json:"data"`
+		}
+		if err := c.doAPI(ctx, "GET", "/file-app/v4/folders/content?"+q.Encode(), &resp); err != nil {
+			return nil, err
+		}
+		out = append(out, resp.Data.Items...)
+		if resp.Data.Next == "" || resp.Data.Next == cursor {
+			return out, nil
+		}
+		cursor = resp.Data.Next
+	}
+}
+
 func (c *apiClient) GetHighlights(ctx context.Context, id ID) ([]Highlight, error) {
 	d, err := c.getDetail(ctx, id)
 	if err != nil {
@@ -374,6 +525,20 @@ func extensionFor(contentURL, mime string) string {
 	}
 }
 
+// statusNotFound is Plaud's code for a recording that doesn't exist.
+const statusNotFound = -1800311
+
+// statusError is a failure Plaud reports inside a 200 response.
+type statusError struct {
+	method, path string
+	status       int
+	msg          string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("plaud %s %s: status=%d msg=%q", e.method, e.path, e.status, e.msg)
+}
+
 // doAPI sends an authenticated request to the Plaud API and decodes the JSON
 // response into dst. Errors on non-2xx HTTP or non-zero `status` in the
 // response envelope.
@@ -419,7 +584,7 @@ func (c *apiClient) doAPIWithBody(
 		Msg    string `json:"msg"`
 	}
 	if err := json.Unmarshal(respBody, &envelope); err == nil && envelope.Status != 0 {
-		return fmt.Errorf("plaud %s %s: status=%d msg=%q", method, path, envelope.Status, envelope.Msg)
+		return &statusError{method, path, envelope.Status, envelope.Msg}
 	}
 	return json.Unmarshal(respBody, dst)
 }

@@ -37,6 +37,7 @@ export interface RecordingItem extends Recording {
   job: Job | null;
 }
 
+export interface TrashItem { id: string; name: string; trashedAt: string; recordings: RecordingItem[] }
 export interface Status { runner: string; claude: string; vault: string; claudeRejected: boolean; claudeExpiring: boolean; claudeTokenAdded: string }
 export interface Speaker { name: string; quotes: string[] }
 export interface Segment { speaker: string; text: string; start: number }
@@ -95,6 +96,11 @@ export const api = {
   status: () => call<Status>("GET", "/status"),
   recordings: (cursor: string, q: string) =>
     call<{ items: RecordingItem[]; nextCursor: string }>("GET", `/recordings?${new URLSearchParams({ cursor, q })}`),
+  /** trashNoteOf also moves that job's note to the vault's trash. */
+  trashRecordings: (recordingIds: string[], trashNoteOf?: string) => call<unknown>("DELETE", "/recordings", { recordingIds, trashNoteOf }),
+  trash: () => items(call<{ items: TrashItem[] }>("GET", "/trash")),
+  restore: (id: string) => call<unknown>("POST", `/trash/${encodeURIComponent(id)}/restore`),
+  deleteForever: (id: string) => call<unknown>("DELETE", `/trash/${encodeURIComponent(id)}`),
   start: (recordingIds: string[], options: JobOptions) => call<Job>("POST", "/jobs", { recordingIds, ...options }),
   cancel: (id: string) => call<Job>("POST", `/jobs/${id}/cancel`),
   retry: (id: string, extraPrompt: string) => call<Job>("POST", `/jobs/${id}/retry`, { extraPrompt }),
@@ -112,10 +118,14 @@ export const api = {
   saveSkills: (disabled: string[]) => items(call<{ items: Skill[] }>("PUT", "/skills", { disabled })),
 };
 
-/** Streams job updates; onOpen also fires after every reconnect. */
-export function watchJobs(onJob: (job: Job) => void, onOpen: () => void): () => void {
+/** Streams updates; onOpen also fires after every reconnect. */
+export function watch({ onJob, onTrashed, onRestored, onOpen }: {
+  onJob: (job: Job) => void; onTrashed: (recordingIds: string[]) => void; onRestored: () => void; onOpen: () => void;
+}): () => void {
   const events = new EventSource("/api/v1/events");
   events.addEventListener("job", (e) => onJob(JSON.parse((e as MessageEvent).data)));
+  events.addEventListener("trashed", (e) => onTrashed(JSON.parse((e as MessageEvent).data).recordingIds));
+  events.addEventListener("restored", onRestored);
   events.addEventListener("open", onOpen);
   return () => events.close();
 }

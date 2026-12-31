@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -502,6 +504,103 @@ func TestRenameFile_PropagatesAPIError(t *testing.T) {
 	err := c.RenameFile(context.Background(), "of_abc", "anything")
 	if err == nil || !strings.Contains(err.Error(), "rename denied") {
 		t.Errorf("want 'rename denied' error, got %v", err)
+	}
+}
+
+func TestTrashFiles(t *testing.T) {
+	var sent string
+	failed := `[{"node_id":"on_b","error_code":"-1800311","error_message":"node not found"}]`
+	h := http.NewServeMux()
+	h.HandleFunc("GET /file-app/v4/files/detail/{id}", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("id") {
+		case "gone":
+			_, _ = w.Write([]byte(`{"status":-1800311,"msg":"file not found"}`))
+		default:
+			_, _ = w.Write([]byte(detailJSON("on_"+r.PathValue("id"), 42, nil)))
+		}
+	})
+	h.HandleFunc("DELETE /file-app/v4/nodes/trash", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sent = string(b)
+		_, _ = w.Write([]byte(`{"status":0,"data":{"items":[],"failed":` + failed + `}}`))
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	c := newAPIClient("t", ts.URL)
+
+	// Recordings that are already gone don't get in the way.
+	if err := c.TrashFiles(context.Background(), []ID{"a", "gone", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"enable_move_parent_to_trash":true,"items":[{"node_id":"on_a","origin_version":42},{"node_id":"on_b","origin_version":42}]}`; sent != want {
+		t.Errorf("sent %s, want %s", sent, want)
+	}
+	sent = ""
+	if err := c.TrashFiles(context.Background(), []ID{"gone"}); err != nil || sent != "" {
+		t.Errorf("only a missing recording: err = %v, sent %q", err, sent)
+	}
+	// Plaud answers with success even when an item fails.
+	failed = `[{"node_id":"on_a","error_code":"-1800313","error_message":"version conflict"}]`
+	if err := c.TrashFiles(context.Background(), []ID{"a"}); err == nil || !strings.Contains(err.Error(), "version conflict") {
+		t.Errorf("err = %v, want version conflict", err)
+	}
+}
+
+func TestTrashPage(t *testing.T) {
+	var calls []string
+	failed := `[]`
+	h := http.NewServeMux()
+	h.HandleFunc("GET /file-app/v4/folders/content", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("scope") != "trash" {
+			t.Errorf("query = %v", q)
+		}
+		body := map[string]string{
+			"":       `{"items":[{"node_id":"wrap","name":"Wrapper","trashed_at_ms":1000,"version_ms":7}],"next_cursor":"p2"}`,
+			"p2":     `{"items":[{"node_id":"folder","name":"Trip","trashed_at_ms":2000,"version_ms":8}]}`,
+			"wrap":   `{"items":[{"node_id":"n1","file_id":"f1","name":"Call","duration_ms":5000,"created_at_show_ms":500}]}`,
+			"folder": `{"items":[{"node_id":"wrap2"},{"node_id":"n3","file_id":"f3","name":"Loose"}]}`,
+			"wrap2":  `{"items":[{"node_id":"n2","file_id":"f2","name":"Nested"}]}`,
+		}[q.Get("node_id")+q.Get("cursor")]
+		_, _ = w.Write([]byte(`{"status":0,"data":` + body + `}`))
+	})
+	h.HandleFunc("/file-app/v4/nodes/", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+string(b))
+		_, _ = w.Write([]byte(`{"status":0,"data":{"failed":` + failed + `}}`))
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	c, ctx := newAPIClient("t", ts.URL), context.Background()
+
+	items, err := c.ListTrash(ctx)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	folder, wrap := items[0], items[1] // latest first
+	if folder.Name != "Trip" || len(folder.Files) != 2 || folder.Files[0].ID != "f2" || folder.Files[1].ID != "f3" {
+		t.Errorf("folder = %+v", folder)
+	}
+	if wrap.Version != 7 || len(wrap.Files) != 1 || wrap.Files[0].Duration != 5*time.Second || wrap.Files[0].CreatedAt.UnixMilli() != 500 {
+		t.Errorf("wrapper = %+v", wrap)
+	}
+	if err := errors.Join(c.RestoreTrash(ctx, wrap), c.DeleteTrash(ctx, folder)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`POST /file-app/v4/nodes/restore {"items":[{"node_id":"wrap","origin_version":7}]}`,
+		`DELETE /file-app/v4/nodes/delete {"items":[{"node_id":"folder","origin_version":8}]}`,
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %q", calls)
+	}
+	// Something already gone counts as deleted, but not as restored.
+	failed = `[{"node_id":"wrap","error_code":"-1800311","error_message":"node not found"}]`
+	if err := c.DeleteTrash(ctx, wrap); err != nil {
+		t.Errorf("delete: %v", err)
+	}
+	if err := c.RestoreTrash(ctx, wrap); err == nil {
+		t.Error("restoring something missing succeeded")
 	}
 }
 

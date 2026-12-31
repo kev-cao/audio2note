@@ -71,9 +71,14 @@ type Job struct {
 	Title            string          `json:"title"`
 	NotePath         string          `json:"notePath"` // relative to the vault
 	VaultName        string          `json:"vaultName"`
-	Error            string          `json:"error"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	FinishedAt       *time.Time      `json:"finishedAt,omitempty"`
+	// TrashedNote is where the note went, relative to the vault, when it was
+	// moved to .trash along with the recordings.
+	TrashedNote string `json:"trashedNote,omitempty"`
+	// Erased lists the recordings that were permanently deleted.
+	Erased     []string   `json:"erased,omitempty"`
+	Error      string     `json:"error"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 type store struct{ db *sql.DB }
@@ -169,6 +174,20 @@ func (s *store) saveRecordings(recs []Recording) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *store) deleteJob(id string) error {
+	_, err := s.db.Exec(`DELETE FROM jobs WHERE id = ?`, id)
+	return err
+}
+
+func (s *store) forgetRecordings(ids []string) error {
+	for _, id := range ids {
+		if _, err := s.db.Exec(`DELETE FROM recordings WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *store) recording(id string) (Recording, bool, error) {

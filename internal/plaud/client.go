@@ -65,4 +65,29 @@ type Client interface {
 	// Used by `audio2note plaud run` after summarization to replace the
 	// default `YYYY-MM-DD HH:MM:SS` timestamp with a meaningful title.
 	RenameFile(ctx context.Context, id ID, newName string) error
+
+	// TrashFiles moves recordings to Plaud's trash, where they can still be
+	// restored. Recordings Plaud no longer has are skipped.
+	TrashFiles(ctx context.Context, ids []ID) error
+
+	// ListTrash returns everything in Plaud's trash, latest first.
+	ListTrash(ctx context.Context) ([]TrashItem, error)
+
+	// RestoreTrash puts an item from ListTrash back where it was.
+	RestoreTrash(ctx context.Context, item TrashItem) error
+
+	// DeleteTrash permanently deletes an item from ListTrash and every
+	// recording in it. This can't be undone.
+	DeleteTrash(ctx context.Context, item TrashItem) error
+}
+
+// TrashItem is one entry in Plaud's trash. Plaud keeps each recording in a
+// folder of its own, so an entry is usually a folder holding one recording,
+// but a folder the user made can hold many.
+type TrashItem struct {
+	NodeID    string
+	Version   int64
+	Name      string
+	TrashedAt time.Time
+	Files     []File // every recording inside, at any depth; no Extension or HasTranscript
 }

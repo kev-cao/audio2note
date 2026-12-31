@@ -50,8 +50,9 @@ type Server struct {
 	jobs          []Job      // oldest first
 	runningID     string
 	cancelRunning context.CancelFunc
-	listeners     map[chan Job]bool
-	library       []Recording // whole library, for search
+	listeners     map[chan event]bool
+	reserved      map[string]bool // recordings being trashed, restored or deleted
+	library       []Recording     // whole library, for search
 	libraryAt     time.Time
 
 	configMu  sync.Mutex // serializes config file read-modify-write
@@ -82,7 +83,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open job history: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, listeners: map[chan Job]bool{}, wakeup: make(chan struct{}, 1), sessions: map[string]time.Time{}, signInDelay: time.Second}
+	s := &Server{cfg: cfg, store: st, listeners: map[chan event]bool{}, reserved: map[string]bool{}, wakeup: make(chan struct{}, 1), sessions: map[string]time.Time{}, signInDelay: time.Second}
 	if s.jobs, err = st.jobs(); err != nil {
 		return nil, fmt.Errorf("load job history: %w", err)
 	}
@@ -115,6 +116,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/session", s.deleteSession)
 	mux.HandleFunc("GET /v1/status", s.getStatus)
 	mux.HandleFunc("GET /v1/recordings", s.getRecordings)
+	mux.HandleFunc("DELETE /v1/recordings", s.trashRecordings)
+	mux.HandleFunc("GET /v1/trash", s.getTrash)
+	mux.HandleFunc("POST /v1/trash/{id}/restore", s.postRestore)
+	mux.HandleFunc("DELETE /v1/trash/{id}", s.deleteForever)
 	mux.HandleFunc("GET /v1/jobs", s.getJobs)
 	mux.HandleFunc("POST /v1/jobs", s.postJob)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.getJob)
@@ -228,9 +233,14 @@ type recordingView struct {
 func (s *Server) getRecordings(w http.ResponseWriter, r *http.Request) {
 	recs, next, err := s.listRecordings(r.Context(), r.URL.Query().Get("cursor"), strings.TrimSpace(r.URL.Query().Get("q")))
 	if err != nil {
-		s.failPlaud(w, r, err)
+		s.failPlaud(w, r, err, "Couldn't get your recordings from Plaud.")
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.views(recs), "nextCursor": next})
+}
+
+// views adds what the server knows about each recording.
+func (s *Server) views(recs []Recording) []recordingView {
 	latest := map[string]*Job{}
 	s.mu.Lock()
 	for _, j := range s.jobs {
@@ -243,7 +253,15 @@ func (s *Server) getRecordings(w http.ResponseWriter, r *http.Request) {
 	for i, rec := range recs {
 		views[i] = recordingView{Recording: rec, Untitled: plaudflow.IsDefaultName(rec.Name), Job: latest[rec.ID]}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": views, "nextCursor": next})
+	return views
+}
+
+func toRecordings(files []plaud.File) []Recording {
+	recs := make([]Recording, len(files))
+	for i, f := range files {
+		recs[i] = Recording{ID: string(f.ID), Name: f.Filename, DurationMS: f.Duration.Milliseconds(), RecordedAt: f.CreatedAt}
+	}
+	return recs
 }
 
 // listRecordings returns one page, or every match when query is set (Plaud has
@@ -258,10 +276,7 @@ func (s *Server) listRecordings(ctx context.Context, cursor, query string) ([]Re
 		if err != nil {
 			return nil, "", err
 		}
-		recs := make([]Recording, len(files))
-		for i, f := range files {
-			recs[i] = Recording{ID: string(f.ID), Name: f.Filename, DurationMS: f.Duration.Milliseconds(), RecordedAt: f.CreatedAt}
-		}
+		recs := toRecordings(files)
 		return recs, next, s.store.saveRecordings(recs)
 	}
 	if query == "" {
@@ -303,8 +318,9 @@ func (s *Server) forgetLibrary() {
 
 // failPlaud tells a rejected token apart from other Plaud trouble. Plaud
 // answers a bad token with a 4xx that isn't always 401, so any 4xx is
-// confirmed against the token check before blaming the token.
-func (s *Server) failPlaud(w http.ResponseWriter, r *http.Request, err error) {
+// confirmed against the token check before blaming the token. Other trouble is
+// explained with message.
+func (s *Server) failPlaud(w http.ResponseWriter, r *http.Request, err error, message string) {
 	bad := errors.Is(err, plaud.ErrMissing)
 	if !bad && rejected(err) {
 		if client, cerr := s.cfg.NewPlaud(); cerr == nil {
@@ -316,7 +332,7 @@ func (s *Server) failPlaud(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	log.Printf("plaud: %v", err)
-	writeError(w, http.StatusBadGateway, "plaud_unavailable", "Couldn't get your recordings from Plaud.")
+	writeError(w, http.StatusBadGateway, "plaud_unavailable", message)
 }
 
 func rejected(err error) bool {
@@ -487,12 +503,19 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": doc.Segments})
 }
 
-// publish sends j to every event stream. Callers hold s.mu. A listener that
+// event is one message to the web app: a "job" that changed, or recordings
+// that were "trashed" or "restored".
+type event struct {
+	name string
+	data any
+}
+
+// publish sends e to every event stream. Callers hold s.mu. A listener that
 // has fallen behind is dropped; its browser reconnects and reloads.
-func (s *Server) publish(j Job) {
+func (s *Server) publish(e event) {
 	for ch := range s.listeners {
 		select {
-		case ch <- j:
+		case ch <- e:
 		default:
 			delete(s.listeners, ch)
 			close(ch)
@@ -502,7 +525,7 @@ func (s *Server) publish(j Job) {
 
 func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
-	ch := make(chan Job, 32)
+	ch := make(chan event, 32)
 	s.mu.Lock()
 	s.listeners[ch] = true
 	s.mu.Unlock()
@@ -525,12 +548,12 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-tick.C:
 			fmt.Fprint(w, ": keep-alive\n\n")
-		case j, ok := <-ch:
+		case e, ok := <-ch:
 			if !ok {
 				return
 			}
-			b, _ := json.Marshal(j)
-			fmt.Fprintf(w, "event: job\ndata: %s\n\n", b)
+			b, _ := json.Marshal(e.data)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.name, b)
 		}
 	}
 }

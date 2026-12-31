@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, watchJobs, type Job, type Prompt, type RecordingItem, type Status } from "./api";
+import { api, ApiError, watch, type Job, type Prompt, type RecordingItem, type Status } from "./api";
 import { applyJob, groupByDay, length, recordingTitle, time } from "./format";
 import { Icon, type IconName } from "./Icon";
 import { JobPanel } from "./JobPanel";
 import { SettingsPage } from "./SettingsPage";
 import { PromptsContext } from "./prompts";
 import { StartPanel } from "./StartPanel";
+import { TrashPage } from "./TrashPage";
 
-/** The page lives in the URL hash, so Back and links work: #/r/<id>, #/select, #/select/options, #/settings. */
+/** The page lives in the URL hash, so Back and links work: #/r/<id>, #/select, #/select/options, #/trash, #/settings. */
 function useRoute(): string[] {
   const read = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const [route, setRoute] = useState(read);
@@ -66,6 +67,11 @@ export function App() {
     if (job.state === "done" || job.state === "failed") api.status().then(setStatus, () => {});
   }, []);
 
+  const onTrashed = useCallback((ids: string[]) => {
+    setRecordings((r) => r && r.filter((x) => !ids.includes(x.id)));
+    setPicked((p) => p.filter((x) => !ids.includes(x)));
+  }, []);
+
   useEffect(() => {
     const timer = setTimeout(() => void load(query), query ? 300 : 0);
     return () => clearTimeout(timer);
@@ -76,11 +82,16 @@ export function App() {
   current.current = query;
   useEffect(() => {
     let first = true;
-    return watchJobs(onJob, () => {
-      if (!first) void load(current.current);
-      first = false;
+    return watch({
+      onJob,
+      onTrashed,
+      onRestored: () => void load(current.current),
+      onOpen: () => {
+        if (!first) void load(current.current);
+        first = false;
+      },
     });
-  }, [onJob, load]);
+  }, [onJob, onTrashed, load]);
 
   const loadMore = async () => {
     setLoadingMore(true);
@@ -112,9 +123,16 @@ export function App() {
     location.hash = `#/r/${encodeURIComponent(job.recordings[0].id)}`;
   };
 
+  const trashed = (ids: string[]) => {
+    onTrashed(ids);
+    location.hash = "#/";
+  };
+
   let body: ReactNode;
   if (page === "settings" && error?.code !== "offline") {
     body = <SettingsPage onTokenSaved={retry} />;
+  } else if (page === "trash" && !error) {
+    body = <TrashPage onRestored={retry} />;
   } else if (error?.code === "offline") {
     body = (
       <Message title="Can’t reach the server" text="Your recordings are safe in Plaud. Nothing can be transcribed until it’s back.">
@@ -168,12 +186,12 @@ export function App() {
         <main key={selecting ? "select" : shown?.id}>
           <a className="back" href={selecting ? "#/select" : "#/"}><Icon name="back" />Recordings</a>
           {selecting ? (
-            chosen.length ? <StartPanel key="select" recordings={chosen} onStarted={started} />
+            chosen.length ? <StartPanel key="select" recordings={chosen} onStarted={started} onTrashed={trashed} />
               : <p className="empty">Choose the recordings to combine into one note.</p>
           ) : shown?.job ? (
-            <JobPanel key={shown.job.id} job={shown.job} onJob={onJob} />
+            <JobPanel key={shown.job.id} job={shown.job} onJob={onJob} onTrashed={trashed} />
           ) : shown ? (
-            <StartPanel key={shown.id} recordings={[shown]} onStarted={started} />
+            <StartPanel key={shown.id} recordings={[shown]} onStarted={started} onTrashed={trashed} />
           ) : recordings && page === "r" ? (
             <p className="empty">That recording isn’t in the list. Load older recordings or search for it.</p>
           ) : null}
@@ -187,7 +205,10 @@ export function App() {
       <header className="bar">
         <a href="#/" className="brand">audio2note</a>
         <Health status={status} offline={error?.code === "offline"} />
-        <a href="#/settings" className="gear" aria-label="Settings"><Icon name="settings" size={22} /></a>
+        <div className="places">
+          <a href="#/trash" aria-label="Trash" title="Trash"><Icon name="trash" size={22} /></a>
+          <a href="#/settings" aria-label="Settings" title="Settings"><Icon name="settings" size={22} /></a>
+        </div>
       </header>
       {status && error?.code !== "offline" && <ClaudeTokenNotice status={status} />}
       {body}
