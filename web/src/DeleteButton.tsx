@@ -10,8 +10,10 @@ export function DeleteButton({ recordings, job, onTrashed }: { recordings: Recor
   const many = recordings.length > 1;
   const trash = async () => {
     const ids = recordings.map((r) => r.id);
-    await api.trashRecordings(ids, withNote ? job?.id : undefined);
+    const { noteKept } = await api.trashRecordings(ids, withNote ? job?.id : undefined);
     onTrashed(ids);
+    // The dialog is gone by now, along with the recording.
+    if (noteKept) alert("The recording is in the trash, but its note couldn’t be deleted. You can delete it in Obsidian.");
   };
   return (
     <>
@@ -20,7 +22,7 @@ export function DeleteButton({ recordings, job, onTrashed }: { recordings: Recor
         <ConfirmDialog title={many ? `Delete these ${recordings.length} recordings?` : "Delete this recording?"} action="Move to trash" onConfirm={trash} onClose={() => setOpen(false)}>
           <p>{many ? "They move" : "It moves"} to the trash here and in Plaud. You can restore {many ? "them" : "it"} from there.</p>
           {job?.state === "done" && (
-            <Option label="Delete the note too" hint="Moves it to your vault’s hidden .trash folder. Restoring the recording brings it back." checked={withNote} onChange={setWithNote} />
+            <Option label="Delete the note too" hint="Deletes it from your vault for good. Restoring the recording won’t bring it back." checked={withNote} onChange={setWithNote} />
           )}
         </ConfirmDialog>
       )}

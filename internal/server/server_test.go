@@ -495,7 +495,7 @@ func TestClaudeModel(t *testing.T) {
 
 func TestTrash(t *testing.T) {
 	e := setup(t)
-	note, trashedNote := filepath.Join(e.vault, "Planning.md"), filepath.Join(e.vault, ".trash", "Planning.md")
+	note := filepath.Join(e.vault, "Planning.md")
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
 	idle := func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
@@ -509,33 +509,31 @@ func TestTrash(t *testing.T) {
 	}
 	job := e.wait(e.create(`{"recordingIds":["a"]}`).ID, Done)
 	idle()
-	withNote := `{"recordingIds":["a"],"trashNoteOf":"` + job.ID + `"}`
+	withNote := `{"recordingIds":["a"],"deleteNoteOf":"` + job.ID + `"}`
 
 	// Plaud refusing leaves everything as it was, including the note. Nothing
 	// can start on the recording meanwhile.
 	e.plaud.trashErr = errors.New("plaud is down")
 	e.plaud.onTrash = func() {
-		if exists(note) {
-			t.Error("the note wasn't moved before Plaud was asked")
-		}
 		e.call("POST", "/v1/jobs", `{"recordingIds":["a"]}`, 409, nil)
 		e.call("POST", "/v1/jobs/"+job.ID+"/retry", `{}`, 409, nil)
 		e.call("DELETE", "/v1/recordings", `{"recordingIds":["a"]}`, 409, nil)
 	}
 	e.call("DELETE", "/v1/recordings", withNote, 502, nil)
-	if !exists(note) || exists(trashedNote) {
-		t.Error("the note wasn't put back")
+	if !exists(note) {
+		t.Error("the note was deleted although Plaud refused")
 	}
 	e.plaud.trashErr, e.plaud.onTrash = nil, nil
 
-	// Trashing keeps the job, and restoring brings the note back too.
+	// Trashing keeps the job, so restoring brings the transcript back, and the
+	// deleted note can be written again from it.
 	ch := make(chan event, 9)
 	e.srv.mu.Lock()
 	e.srv.listeners[ch] = true
 	e.srv.mu.Unlock()
 	e.call("DELETE", "/v1/recordings", withNote, 200, nil)
-	if exists(note) || !exists(trashedNote) || !exists(e.srv.transcriptPath(job.ID)) {
-		t.Error("trashing should move the note and keep the transcript")
+	if exists(note) || exists(filepath.Join(e.vault, ".trash")) || !exists(e.srv.transcriptPath(job.ID)) {
+		t.Error("trashing should delete the note and keep the transcript")
 	}
 	e.call("POST", "/v1/jobs", `{"recordingIds":["a"]}`, 400, nil)
 	var trash struct{ Items []trashView }
@@ -545,8 +543,12 @@ func TestTrash(t *testing.T) {
 	}
 	e.call("POST", "/v1/trash/nope/restore", `{}`, 404, nil)
 	e.call("POST", "/v1/trash/n-a/restore", `{}`, 200, nil)
-	if !exists(note) || exists(trashedNote) {
-		t.Error("restoring didn't bring the note back")
+	e.call("GET", "/v1/jobs/"+job.ID+"/note", "", 404, nil)
+	e.call("POST", "/v1/jobs/"+job.ID+"/retry", `{}`, 200, nil)
+	e.wait(job.ID, Done)
+	idle()
+	if !exists(note) {
+		t.Error("summarizing again didn't write the note")
 	}
 	var names []string
 	for len(ch) > 0 {
@@ -599,21 +601,25 @@ func TestTrash(t *testing.T) {
 	}
 }
 
-func TestTrashNoteKeepsOlderOne(t *testing.T) {
+func TestDeleteNote(t *testing.T) {
 	e := setup(t)
-	for _, want := range []string{"Note.md", "Note 1.md"} {
-		if err := os.WriteFile(filepath.Join(e.vault, "Note.md"), []byte(want), 0o600); err != nil {
+	outside := filepath.Join(filepath.Dir(e.vault), "outside.md")
+	for _, p := range []string{outside, filepath.Join(e.vault, "Note.md"), filepath.Join(e.vault, "Other.md")} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := trashNote("Note.md"); err != nil || got != filepath.Join(".trash", want) {
-			t.Errorf("trashNote = %q, %v, want %q", got, err, want)
+	}
+	// A missing note, no note, and a path outside the vault are left alone.
+	for _, p := range []string{"Note.md", "Note.md", "", "../outside.md"} {
+		if err := deleteNote(p); err != nil {
+			t.Errorf("deleteNote(%q) = %v", p, err)
 		}
 	}
-	if got, err := trashNote("Note.md"); got != "" || err != nil {
-		t.Errorf("missing note = %q, %v", got, err)
+	if _, err := os.Stat(outside); err != nil {
+		t.Error("deleted a file outside the vault")
 	}
-	if got, _ := trashNote("../data/audio2note.db"); got != "" {
-		t.Errorf("moved a file outside the vault to %q", got)
+	if left, _ := os.ReadDir(e.vault); len(left) != 1 || left[0].Name() != "Other.md" {
+		t.Errorf("vault = %v", left)
 	}
 }
 

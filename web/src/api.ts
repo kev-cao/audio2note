@@ -96,8 +96,8 @@ export const api = {
   status: () => call<Status>("GET", "/status"),
   recordings: (cursor: string, q: string) =>
     call<{ items: RecordingItem[]; nextCursor: string }>("GET", `/recordings?${new URLSearchParams({ cursor, q })}`),
-  /** trashNoteOf also moves that job's note to the vault's trash. */
-  trashRecordings: (recordingIds: string[], trashNoteOf?: string) => call<unknown>("DELETE", "/recordings", { recordingIds, trashNoteOf }),
+  /** deleteNoteOf also deletes that job's note, for good. noteKept means that part failed. */
+  trashRecordings: (recordingIds: string[], deleteNoteOf?: string) => call<{ noteKept: boolean }>("DELETE", "/recordings", { recordingIds, deleteNoteOf }),
   trash: () => items(call<{ items: TrashItem[] }>("GET", "/trash")),
   restore: (id: string) => call<unknown>("POST", `/trash/${encodeURIComponent(id)}/restore`),
   deleteForever: (id: string) => call<unknown>("DELETE", `/trash/${encodeURIComponent(id)}`),

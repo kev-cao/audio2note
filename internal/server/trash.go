@@ -11,12 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 )
 
 // Deleting happens in two steps, as in Plaud. Trashing hides a recording but
-// keeps its jobs, so restoring brings its note and transcript back with it.
+// keeps its jobs, so restoring brings its transcript back with it.
 // Only deleting it from the trash erases them.
 
 func (j Job) covers(ids []string) bool {
@@ -27,9 +26,9 @@ func (j Job) covers(ids []string) bool {
 func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RecordingIDs []string `json:"recordingIds"`
-		// TrashNoteOf is the job whose note goes to the vault's .trash folder.
-		// Leave it out to keep the note.
-		TrashNoteOf string `json:"trashNoteOf"`
+		// DeleteNoteOf is the job whose note is deleted from the vault, for
+		// good. Leave it out to keep the note.
+		DeleteNoteOf string `json:"deleteNoteOf"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -53,31 +52,20 @@ func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.release(ids)
 
-	// The note goes first because it can be put back if Plaud then refuses.
-	undo := func() {}
-	if id := req.TrashNoteOf; id != "" {
+	var notePath string
+	if id := req.DeleteNoteOf; id != "" {
 		j, err := s.job(id)
 		if err != nil || !j.covers(ids) {
 			fail(w, errors.Join(err, errNotFound))
 			return
 		}
-		trashed, err := trashNote(j.NotePath)
-		if err == nil && trashed != "" {
-			undo = func() { s.restoreNote(id) }
-			_, err = s.update(id, func(j *Job) error { j.TrashedNote = trashed; return nil })
-		}
-		if err != nil {
-			log.Printf("trash note: %v", err)
-			writeError(w, http.StatusInternalServerError, "vault", "Couldn't move the note, so nothing was deleted.")
-			return
-		}
+		notePath = j.NotePath
 	}
 	client, err := s.cfg.NewPlaud()
 	if err == nil {
 		err = client.TrashFiles(r.Context(), plaudIDs)
 	}
 	if err != nil {
-		undo()
 		s.failPlaud(w, r, err, "Plaud couldn't delete this. Try again in a moment.")
 		return
 	}
@@ -88,7 +76,12 @@ func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.forgetLibrary()
 	s.tell("trashed", ids)
-	writeJSON(w, http.StatusOK, map[string]any{"recordingIds": ids})
+	// Last, because it can't be undone if Plaud refuses.
+	noteErr := deleteNote(notePath)
+	if noteErr != nil {
+		log.Printf("delete note: %v", noteErr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"recordingIds": ids, "noteKept": noteErr != nil})
 }
 
 type trashView struct {
@@ -117,14 +110,6 @@ func (s *Server) getTrash(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) postRestore(w http.ResponseWriter, r *http.Request) {
 	s.changeTrash(w, r, "Plaud couldn't restore this. Try again in a moment.", plaud.Client.RestoreTrash, func(ids []string) error {
-		s.mu.Lock()
-		jobs := slices.Clone(s.jobs)
-		s.mu.Unlock()
-		for _, j := range jobs {
-			if j.TrashedNote != "" && j.covers(ids) {
-				s.restoreNote(j.ID)
-			}
-		}
 		s.tell("restored", ids)
 		return nil
 	})
@@ -256,61 +241,22 @@ func (s *Server) tell(name string, recordingIDs []string) {
 	s.publish(event{name, map[string]any{"recordingIds": recordingIDs}})
 }
 
-// trashNote moves a note to the vault's .trash folder, which is where Obsidian
-// itself puts deleted notes, and returns its new vault-relative path. That is
-// empty if the note was already gone.
-func trashNote(notePath string) (string, error) {
+// deleteNote permanently deletes a note from the vault. One that is already
+// gone is fine.
+func deleteNote(notePath string) error {
+	if notePath == "" {
+		return nil
+	}
 	cfg, err := config.Effective()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := checkVault(cfg.ObsidianVault); err != nil {
-		return "", err
+		return err
 	}
-	from := filepath.Join(cfg.ObsidianVault, notePath)
-	if _, ok := insideVault(cfg.ObsidianVault, from); notePath == "" || !ok {
-		return "", nil
+	p := filepath.Join(cfg.ObsidianVault, notePath)
+	if _, ok := insideVault(cfg.ObsidianVault, p); !ok {
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.ObsidianVault, ".trash"), 0o755); err != nil {
-		return "", err
-	}
-	name := strings.TrimSuffix(filepath.Base(from), ".md")
-	to := filepath.Join(".trash", name+".md")
-	for n := 1; ; n++ {
-		_, err := os.Lstat(filepath.Join(cfg.ObsidianVault, to))
-		if errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		to = filepath.Join(".trash", fmt.Sprintf("%s %d.md", name, n))
-	}
-	return to, os.Rename(from, filepath.Join(cfg.ObsidianVault, to))
-}
-
-// restoreNote puts a job's trashed note back, unless it is no longer in .trash
-// or something else has taken its place.
-func (s *Server) restoreNote(id string) {
-	_, err := s.update(id, func(j *Job) error {
-		cfg, err := config.Effective()
-		if err != nil {
-			return err
-		}
-		from, to := filepath.Join(cfg.ObsidianVault, j.TrashedNote), filepath.Join(cfg.ObsidianVault, j.NotePath)
-		if _, ok := insideVault(cfg.ObsidianVault, from); !ok {
-			return errors.New("it isn't in .trash anymore")
-		}
-		if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s already exists", j.NotePath)
-		}
-		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
-		}
-		j.TrashedNote = ""
-		return os.Rename(from, to)
-	})
-	if err != nil {
-		log.Printf("restore note of job %s: %v", id, err)
-	}
+	return os.Remove(p)
 }

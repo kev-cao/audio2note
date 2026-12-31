@@ -93,10 +93,10 @@ Put each skill in its own folder (with a `SKILL.md`) inside `deploy/api/skills`,
 
 Delete moves a recording to Plaud's trash, after asking. The Trash page, next to Settings, lists everything in there, including what you deleted in Plaud itself.
 
-- **Restore** puts the recording back, with its note and transcript.
+- **Restore** puts the recording back, with its transcript.
 - **Delete forever** erases the recording from Plaud and its transcript and history from the server. It can't be undone.
 
-Notes in your vault are kept unless you tick "Delete the note too", which moves the note to the vault's `.trash` folder. Nothing in the vault is ever erased. If you empty the trash in Plaud instead, the recordings' transcripts stay on the server.
+Notes in your vault are kept unless you tick "Delete the note too", which deletes the file for good right away. Restoring the recording doesn't bring that note back, but "Summarize again" writes a new one from the transcript. If you empty the trash in Plaud instead, the recordings' transcripts stay on the server.
 
 ## Updating
 
@@ -111,7 +111,7 @@ Every request except `/healthz` needs `Authorization: Bearer <token>`, and all b
 | `GET`, `POST`, `DELETE /v1/session` | Check whether you are signed in, sign in with `password`, or sign out |
 | `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine), and whether Claude's token was rejected or is about to expire |
 | `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q` |
-| `DELETE /v1/recordings` | Move `recordingIds` to Plaud's trash. `trashNoteOf` names a job whose note goes to the vault's `.trash` |
+| `DELETE /v1/recordings` | Move `recordingIds` to Plaud's trash. `deleteNoteOf` names a job whose note is permanently deleted from the vault |
 | `GET /v1/trash` | What is in Plaud's trash |
 | `POST /v1/trash/{id}/restore`, `DELETE /v1/trash/{id}` | Restore an item, or delete it permanently |
 | `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `extraPrompt` |

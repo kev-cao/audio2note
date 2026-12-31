@@ -71,9 +71,6 @@ type Job struct {
 	Title            string          `json:"title"`
 	NotePath         string          `json:"notePath"` // relative to the vault
 	VaultName        string          `json:"vaultName"`
-	// TrashedNote is where the note went, relative to the vault, when it was
-	// moved to .trash along with the recordings.
-	TrashedNote string `json:"trashedNote,omitempty"`
 	// Erased lists the recordings that were permanently deleted.
 	Erased     []string   `json:"erased,omitempty"`
 	Error      string     `json:"error"`
