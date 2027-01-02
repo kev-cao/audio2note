@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/jobs/{id}", s.getJob)
 	mux.HandleFunc("POST /v1/jobs/{id}/cancel", s.jobAction(s.cancelJob))
 	mux.HandleFunc("POST /v1/jobs/{id}/retry", s.postRetry)
+	mux.HandleFunc("DELETE /v1/jobs/{id}/audio", s.deleteAudioOf)
 	mux.HandleFunc("GET /v1/jobs/{id}/speakers", s.getSpeakers)
 	mux.HandleFunc("PUT /v1/jobs/{id}/speakers", s.putSpeakers)
 	mux.HandleFunc("GET /v1/jobs/{id}/note", s.getNote)
@@ -236,7 +237,13 @@ func (s *Server) getRecordings(w http.ResponseWriter, r *http.Request) {
 		s.failPlaud(w, r, err, "Couldn't get your recordings from Plaud.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.views(recs), "nextCursor": next})
+	deleteAudio, err := s.deleteAudio()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// deleteAudio comes along because it is the starting choice for each new job.
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.views(recs), "nextCursor": next, "deleteAudio": deleteAudio})
 }
 
 // views adds what the server knows about each recording.
@@ -265,7 +272,8 @@ func toRecordings(files []plaud.File) []Recording {
 }
 
 // listRecordings returns one page, or every match when query is set (Plaud has
-// no search, so the whole library is loaded and filtered here).
+// no search, so the whole library is loaded and filtered here). Recordings that
+// are gone from Plaud but still have a job are included.
 func (s *Server) listRecordings(ctx context.Context, cursor, query string) ([]Recording, string, error) {
 	client, err := s.cfg.NewPlaud()
 	if err != nil {
@@ -280,7 +288,7 @@ func (s *Server) listRecordings(ctx context.Context, cursor, query string) ([]Re
 		return recs, next, s.store.saveRecordings(recs)
 	}
 	if query == "" {
-		return page(cursor)
+		return s.pageWithKept(cursor, page)
 	}
 	s.mu.Lock()
 	all, fresh := s.library, time.Since(s.libraryAt) < libraryTTL
@@ -302,8 +310,10 @@ func (s *Server) listRecordings(ctx context.Context, cursor, query string) ([]Re
 		s.mu.Unlock()
 	}
 	matches := []Recording{}
-	for _, r := range all {
-		if strings.Contains(strings.ToLower(r.Name), strings.ToLower(query)) {
+	query = strings.ToLower(query)
+	titles := s.noteTitles()
+	for _, r := range s.withKept(all, time.Time{}, time.Time{}) {
+		if strings.Contains(strings.ToLower(r.Name), query) || strings.Contains(strings.ToLower(titles[r.ID]), query) {
 			matches = append(matches, r)
 		}
 	}
@@ -365,6 +375,10 @@ func (s *Server) postJob(w http.ResponseWriter, r *http.Request) {
 	}
 	recs := []Recording{}
 	for _, id := range req.RecordingIDs {
+		if s.audioGone(id) {
+			fail(w, errAudioGone)
+			return
+		}
 		rec, ok, err := s.store.recording(id)
 		if err != nil {
 			fail(w, err)
@@ -481,10 +495,18 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	b, err := os.ReadFile(s.transcriptPath(j.ID))
+	segments, err := s.transcript(j.ID)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": segments})
+}
+
+func (s *Server) transcript(id string) ([]segment, error) {
+	b, err := os.ReadFile(s.transcriptPath(id))
+	if err != nil {
+		return nil, err
 	}
 	// MacWhisper writes {"segments": [...]}; after a speaker rename the file
 	// is the bare array.
@@ -493,14 +515,13 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal(b, &doc) != nil {
 		if err := json.Unmarshal(b, &doc.Segments); err != nil {
-			fail(w, fmt.Errorf("read transcript: %w", err))
-			return
+			return nil, fmt.Errorf("read transcript: %w", err)
 		}
 	}
 	if doc.Segments == nil {
 		doc.Segments = []segment{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": doc.Segments})
+	return doc.Segments, nil
 }
 
 // event is one message to the web app: a "job" that changed, or recordings

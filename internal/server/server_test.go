@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,9 @@ type fakePlaud struct {
 	trash    []plaud.TrashItem
 	trashErr error
 	onTrash  func()
+	deleted  []plaud.ID // for good, by DeleteFiles
+	// deleteErr makes DeleteFiles stop after its first recording.
+	deleteErr error
 }
 
 func (f *fakePlaud) Validate(context.Context) error {
@@ -47,13 +51,18 @@ func (f *fakePlaud) ListPageBasic(_ context.Context, cursor string) ([]plaud.Fil
 	if f.listErr != nil {
 		return nil, "", f.listErr
 	}
-	if cursor == "p2" {
-		return []plaud.File{{ID: "c", Filename: "Old planning", Duration: time.Minute, CreatedAt: time.UnixMilli(1000)}}, "", nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	left := func(files ...plaud.File) []plaud.File {
+		return slices.DeleteFunc(files, func(x plaud.File) bool { return slices.Contains(f.deleted, x.ID) })
 	}
-	return []plaud.File{
-		{ID: "b", Filename: "2026-12-31 10:30:00", Duration: time.Minute, CreatedAt: time.UnixMilli(3000)},
-		{ID: "a", Filename: "2026-12-31 10:00:00", Duration: time.Minute, CreatedAt: time.UnixMilli(2000)},
-	}, "p2", nil
+	if cursor == "p2" {
+		return left(plaud.File{ID: "c", Filename: "Old planning", Duration: time.Minute, CreatedAt: time.UnixMilli(1000)}), "", nil
+	}
+	return left(
+		plaud.File{ID: "b", Filename: "2026-12-31 10:30:00", Duration: time.Minute, CreatedAt: time.UnixMilli(3000)},
+		plaud.File{ID: "a", Filename: "2026-12-31 10:00:00", Duration: time.Minute, CreatedAt: time.UnixMilli(2000)},
+	), "p2", nil
 }
 func (f *fakePlaud) WithDetails(_ context.Context, files []plaud.File) ([]plaud.File, error) {
 	for i := range files {
@@ -97,6 +106,22 @@ func (f *fakePlaud) RestoreTrash(_ context.Context, item plaud.TrashItem) error 
 }
 func (f *fakePlaud) DeleteTrash(ctx context.Context, item plaud.TrashItem) error {
 	return f.RestoreTrash(ctx, item)
+}
+
+func (f *fakePlaud) DeleteFiles(_ context.Context, ids []plaud.ID) ([]plaud.ID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		ids = ids[:len(ids)-1]
+	}
+	f.deleted = append(f.deleted, ids...)
+	return ids, f.deleteErr
+}
+
+func (f *fakePlaud) setDeleteErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteErr = err
 }
 
 type fakeTranscriber struct {
@@ -423,7 +448,7 @@ func TestRecordingsListAndSearch(t *testing.T) {
 		t.Error("recordings should be joined oldest first")
 	}
 	e.call("GET", "/v1/recordings", "", 200, &got)
-	if len(got.Items) != 2 || got.NextCursor != "p2" || !got.Items[0].Untitled || got.Items[0].Job == nil {
+	if len(got.Items) != 2 || got.NextCursor != "2000|p2" || !got.Items[0].Untitled || got.Items[0].Job == nil {
 		t.Errorf("page = %+v", got)
 	}
 	e.call("GET", "/v1/recordings?q=PLAN", "", 200, &got)
@@ -493,20 +518,177 @@ func TestClaudeModel(t *testing.T) {
 	}
 }
 
+// idle waits for the worker to let go of its last job.
+func (e *env) idle() {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		e.srv.mu.Lock()
+		id := e.srv.runningID
+		e.srv.mu.Unlock()
+		if id == "" {
+			return
+		}
+	}
+}
+
+// list follows the cursors and returns every recording as "id" or, once its
+// audio is gone, "id!".
+func (e *env) list(query string) string {
+	e.t.Helper()
+	var ids []string
+	for cursor := ""; ; {
+		var page struct {
+			Items      []recordingView
+			NextCursor string
+		}
+		e.call("GET", "/v1/recordings?"+url.Values{"cursor": {cursor}, "q": {query}}.Encode(), "", 200, &page)
+		for _, r := range page.Items {
+			if r.Job != nil && r.Job.audioGone(r.ID) {
+				r.ID += "!"
+			}
+			ids = append(ids, r.ID)
+		}
+		if cursor = page.NextCursor; cursor == "" {
+			return strings.Join(ids, " ")
+		}
+	}
+}
+
+func TestDeleteAudioAfterTranscription(t *testing.T) {
+	e := setup(t)
+	e.call("PATCH", "/v1/config", `{"deleteAudio":true}`, 200, nil)
+	if got := e.call("GET", "/v1/recordings", "", 200, nil); !strings.Contains(got, `"deleteAudio":true`) {
+		t.Errorf("the setting isn't offered as the default: %s", got)
+	}
+	j := e.wait(e.create(`{"recordingIds":["a"],"deleteAudio":true,"renameInPlaud":true}`).ID, Done)
+	e.idle()
+	if !slices.Equal(j.AudioDeleted, []string{"a"}) || j.AudioError != "" || !slices.Equal(e.plaud.deleted, []plaud.ID{"a"}) {
+		t.Errorf("job = %+v, deleted = %v", j, e.plaud.deleted)
+	}
+	if len(e.plaud.renamed) != 0 {
+		t.Error("tried to rename a deleted recording")
+	}
+	// It stays in its place in the list although Plaud no longer has it, and
+	// can be found by the note's title.
+	e.start()
+	if got := e.list(""); got != "b a! c" {
+		t.Errorf("list = %q", got)
+	}
+	if got := e.list("planning"); got != "a! c" {
+		t.Errorf("search = %q", got)
+	}
+	// The transcript still works, but the audio can't be used again.
+	e.call("GET", "/v1/jobs/"+j.ID+"/transcript", "", 200, nil)
+	e.call("POST", "/v1/jobs", `{"recordingIds":["a"]}`, 409, nil)
+	e.call("POST", "/v1/jobs/"+j.ID+"/retry", `{}`, 200, nil)
+	e.wait(j.ID, Done)
+	e.idle()
+	if len(e.plaud.deleted) != 1 || e.tr.calls != 1 {
+		t.Errorf("deleted = %v, transcribed %d times", e.plaud.deleted, e.tr.calls)
+	}
+	// Deleting it now can't go through Plaud's trash, so it is erased.
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["a"]}`, 200, nil)
+	e.call("GET", "/v1/jobs/"+j.ID, "", 404, nil)
+	if got := e.list(""); got != "b c" || len(e.plaud.trash) != 0 {
+		t.Errorf("list = %q, trash = %v", got, e.plaud.trash)
+	}
+}
+
+func TestAutomaticAudioDeleteIsCareful(t *testing.T) {
+	e := setup(t)
+	// Nothing was heard, so the transcript can't replace the audio.
+	e.tr.out = `{"segments":[{"text":" "}]}`
+	j := e.wait(e.create(`{"recordingIds":["a"],"deleteAudio":true}`).ID, Done)
+	if len(e.plaud.deleted) != 0 || !strings.Contains(j.AudioError, "No speech") {
+		t.Errorf("deleted = %v, job = %+v", e.plaud.deleted, j)
+	}
+	// A failed delete doesn't cost the note, and trying again finishes it.
+	e.idle()
+	e.tr.mu.Lock()
+	e.tr.out = ""
+	e.tr.mu.Unlock()
+	e.plaud.setDeleteErr(errors.New("plaud is down"))
+	j = e.wait(e.create(`{"recordingIds":["b"],"deleteAudio":true}`).ID, Done)
+	e.idle()
+	if j.AudioError == "" || len(j.AudioDeleted) != 0 {
+		t.Errorf("after a failure, job = %+v", j)
+	}
+	e.plaud.setDeleteErr(nil)
+	e.call("DELETE", "/v1/jobs/"+j.ID+"/audio", `{}`, 200, &j)
+	if j = e.wait(j.ID, Done); j.AudioError != "" || !slices.Equal(j.AudioDeleted, []string{"b"}) {
+		t.Errorf("after trying again, job = %+v", j)
+	}
+	// Cancelled before the transcript is done: the audio is the only copy.
+	e.tr.mu.Lock()
+	e.tr.block = true
+	e.tr.mu.Unlock()
+	e.list("") // c is on the second page
+	j = e.create(`{"recordingIds":["c"],"deleteAudio":true}`)
+	e.wait(j.ID, Transcribing)
+	e.call("DELETE", "/v1/jobs/"+j.ID+"/audio", `{}`, 409, nil)
+	e.call("POST", "/v1/jobs/"+j.ID+"/cancel", `{}`, 200, nil)
+	e.idle()
+	e.call("DELETE", "/v1/jobs/"+j.ID+"/audio", `{}`, 409, nil)
+	if slices.Contains(e.plaud.deleted, "c") {
+		t.Error("deleted audio that was never transcribed")
+	}
+}
+
+func TestDeleteAudioOfExistingJobs(t *testing.T) {
+	e := setup(t)
+	at := time.UnixMilli
+	a, b := Recording{ID: "a", Name: "old name", RecordedAt: at(2000)}, Recording{ID: "b", RecordedAt: at(3000)}
+	for i, j := range []Job{
+		{ID: "failed", Recordings: []Recording{a}, State: Failed},
+		{ID: "both", Recordings: []Recording{a, b}, State: Done, HasTranscript: true},
+	} {
+		j.CreatedAt = at(int64(i + 1))
+		if err := e.srv.store.saveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(e.srv.jobDir(j.ID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.start()
+	e.list("")
+	e.call("DELETE", "/v1/jobs/nope/audio", `{}`, 404, nil)
+
+	// One of two goes before Plaud fails. Neither leaves the list.
+	e.plaud.setDeleteErr(errors.New("plaud is down"))
+	e.call("DELETE", "/v1/jobs/both/audio", `{}`, 502, nil)
+	e.start()
+	if got := e.list(""); got != "b a! c" {
+		t.Errorf("after a partial failure, list = %q", got)
+	}
+	// Even if Plaud has already moved the other one to its trash.
+	e.plaud.deleted = append(e.plaud.deleted, "b")
+	if got := e.list(""); got != "b a! c" {
+		t.Errorf("with one stuck in the trash, list = %q", got)
+	}
+	e.plaud.setDeleteErr(nil)
+	var j Job
+	e.call("DELETE", "/v1/jobs/both/audio", `{}`, 200, &j)
+	if !slices.Equal(j.AudioDeleted, []string{"a", "b"}) || j.AudioError != "" || j.Recordings[0].Name != "2026-12-31 10:00:00" {
+		t.Errorf("job = %+v", j)
+	}
+	// Other jobs from the same recording know too.
+	e.call("POST", "/v1/jobs/failed/retry", `{}`, 409, nil)
+	if got := e.list(""); got != "b! a! c" {
+		t.Errorf("list = %q", got)
+	}
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["a"]}`, 200, nil)
+	if got := e.list(""); got != "b! c" {
+		t.Errorf("after deleting one of them, list = %q", got)
+	}
+	e.call("DELETE", "/v1/recordings", `{"recordingIds":["a","b"]}`, 200, nil)
+	e.call("GET", "/v1/jobs/both", "", 404, nil)
+}
+
 func TestTrash(t *testing.T) {
 	e := setup(t)
 	note := filepath.Join(e.vault, "Planning.md")
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-	idle := func() {
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			e.srv.mu.Lock()
-			id := e.srv.runningID
-			e.srv.mu.Unlock()
-			if id == "" {
-				return
-			}
-		}
-	}
+	idle := e.idle
 	job := e.wait(e.create(`{"recordingIds":["a"]}`).ID, Done)
 	idle()
 	withNote := `{"recordingIds":["a"],"deleteNoteOf":"` + job.ID + `"}`

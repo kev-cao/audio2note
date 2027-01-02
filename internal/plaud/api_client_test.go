@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -601,6 +604,116 @@ func TestTrashPage(t *testing.T) {
 	}
 	if err := c.RestoreTrash(ctx, wrap); err == nil {
 		t.Error("restoring something missing succeeded")
+	}
+}
+
+// trashServer acts like Plaud's trash: recordings sit in wrapper folders, and
+// "shared" is a folder holding two.
+type trashServer struct {
+	mu      sync.Mutex
+	library []string
+	trash   map[string][]string // folder → recordings
+	lag     int                 // trash listings before a new item shows up
+	fail    string              // folder that can't be deleted
+	deleted []string
+}
+
+func (s *trashServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var req struct {
+		Items []struct {
+			NodeID string `json:"node_id"`
+		}
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	id := path.Base(r.URL.Path)
+	failed := ""
+	switch {
+	case strings.Contains(r.URL.Path, "/files/detail/"):
+		if !slices.Contains(s.library, id) {
+			_, _ = w.Write([]byte(`{"status":-1800311,"msg":"file not found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(detailJSON("on_"+id, 1, nil)))
+		return
+	case id == "content":
+		var items []string
+		if folder := r.URL.Query().Get("node_id"); folder != "" {
+			for _, f := range s.trash[folder] {
+				items = append(items, fmt.Sprintf(`{"node_id":"on_%s","file_id":"%s"}`, f, f))
+			}
+		} else if s.lag > 0 && len(s.library) == 0 {
+			s.lag--
+		} else {
+			for folder := range s.trash {
+				items = append(items, fmt.Sprintf(`{"node_id":"%s"}`, folder))
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"status":0,"data":{"items":[%s]}}`, strings.Join(items, ","))
+		return
+	case id == "trash":
+		for _, it := range req.Items {
+			f := strings.TrimPrefix(it.NodeID, "on_")
+			s.library = slices.DeleteFunc(s.library, func(x string) bool { return x == f })
+			s.trash["wrap-"+f] = []string{f}
+		}
+	case id == "delete":
+		for _, it := range req.Items {
+			if it.NodeID == s.fail {
+				failed = fmt.Sprintf(`{"node_id":"%s","error_code":"-1800313","error_message":"version conflict"}`, it.NodeID)
+				continue
+			}
+			s.deleted = append(s.deleted, it.NodeID)
+			delete(s.trash, it.NodeID)
+		}
+	}
+	_, _ = fmt.Fprintf(w, `{"status":0,"data":{"failed":[%s]}}`, failed)
+}
+
+func TestDeleteFiles(t *testing.T) {
+	trashPoll = time.Millisecond
+	for _, tc := range []struct {
+		name      string
+		lag       int
+		fail      string
+		ids, gone []ID
+		deleted   []string
+		err       string
+	}{
+		{name: "everywhere", ids: []ID{"live", "trashed", "missing"}, gone: []ID{"live", "missing", "trashed"}, deleted: []string{"wrap-live", "wrap-trashed"}},
+		{name: "slow trash", lag: 2, ids: []ID{"live"}, gone: []ID{"live"}, deleted: []string{"wrap-live"}},
+		{name: "never in the trash", lag: 99, ids: []ID{"live"}, err: "isn't listed"},
+		{name: "one refused", fail: "wrap-trashed", ids: []ID{"live", "trashed"}, gone: []ID{"live"}, deleted: []string{"wrap-live"}, err: "version conflict"},
+		{name: "others in the folder", ids: []ID{"shared1"}, err: "other recordings"},
+		{name: "whole folder", ids: []ID{"shared1", "shared2"}, gone: []ID{"shared1", "shared2"}, deleted: []string{"shared"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &trashServer{library: []string{"live"}, lag: tc.lag, fail: tc.fail,
+				trash: map[string][]string{"wrap-trashed": {"trashed"}, "shared": {"shared1", "shared2"}}}
+			ts := httptest.NewServer(s)
+			defer ts.Close()
+			gone, err := newAPIClient("t", ts.URL).DeleteFiles(context.Background(), tc.ids)
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("err = %v, want %q", err, tc.err)
+			}
+			slices.Sort(gone)
+			slices.Sort(s.deleted)
+			if !slices.Equal(gone, tc.gone) || !slices.Equal(s.deleted, tc.deleted) {
+				t.Errorf("gone = %v, deleted = %v", gone, s.deleted)
+			}
+		})
+	}
+}
+
+func TestExpiredToken(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":-419,"msg":"workspace token expired"}`))
+	}))
+	defer ts.Close()
+	var he *HTTPError
+	if err := newAPIClient("t", ts.URL).Validate(context.Background()); !errors.As(err, &he) || he.Status != 401 {
+		t.Errorf("err = %v, want a 401", err)
 	}
 }
 

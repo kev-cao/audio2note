@@ -4,11 +4,12 @@ import { DeleteButton } from "./DeleteButton";
 import { day, length, recordingTitle, time, total, when } from "./format";
 import { ExtraInstructions } from "./prompts";
 
-export function StartPanel({ recordings, onStarted, onTrashed }: {
-  recordings: RecordingItem[]; onStarted: (job: Job) => void; onTrashed: (recordingIds: string[]) => void;
+export function StartPanel({ recordings, deleteByDefault, onStarted, onTrashed }: {
+  recordings: RecordingItem[]; deleteByDefault: boolean; onStarted: (job: Job) => void; onTrashed: (recordingIds: string[]) => void;
 }) {
   const [reviewSpeakers, setReview] = useState(false);
   const [renameInPlaud, setRename] = useState(true);
+  const [deleteAudio, setDelete] = useState(deleteByDefault);
   const [extraPrompt, setExtra] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -18,7 +19,7 @@ export function StartPanel({ recordings, onStarted, onTrashed }: {
     setBusy(true);
     setError("");
     try {
-      onStarted(await api.start(recordings.map((r) => r.id), { reviewSpeakers, renameInPlaud, extraPrompt: extraPrompt.trim() }));
+      onStarted(await api.start(recordings.map((r) => r.id), { reviewSpeakers, renameInPlaud: renameInPlaud && !deleteAudio, deleteAudio, extraPrompt: extraPrompt.trim() }));
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -44,7 +45,8 @@ export function StartPanel({ recordings, onStarted, onTrashed }: {
       )}
       <div>
         <Option label="Name the speakers first" hint="Pauses after transcription so you can label who’s who." checked={reviewSpeakers} onChange={setReview} />
-        <Option label="Rename in Plaud" hint="Replaces the default date name with the note’s title." checked={renameInPlaud} onChange={setRename} />
+        <Option label="Rename in Plaud" hint="Replaces the default date name with the note’s title." checked={renameInPlaud && !deleteAudio} disabled={deleteAudio} onChange={setRename} />
+        <Option label="Delete the audio from Plaud" hint="Deletes it for good as soon as the transcript is saved. It can’t be transcribed again after that." checked={deleteAudio} onChange={setDelete} />
         <div className="ruled"><ExtraInstructions value={extraPrompt} onChange={setExtra} /></div>
       </div>
       {error && <p className="notice bad" role="alert">{error}</p>}

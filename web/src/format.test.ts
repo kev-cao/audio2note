@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Job, RecordingItem } from "./api";
-import { applyJob, clock, day, length, noteBody, obsidianLink } from "./format";
+import { applyJob, audioDeleted, clock, day, length, noteBody, obsidianLink } from "./format";
 
 const rec = (id: string, job: Job | null = null): RecordingItem =>
   ({ id, name: id, durationMs: 1, recordedAt: "2026-01-01T00:00:00Z", untitled: false, job });
@@ -30,6 +30,11 @@ test("a slow reply doesn't undo a later live update", () => {
   const at = (rev: number) => ({ ...job("j", "2026-01-01T00:00:00Z", ["a"]), rev });
   expect(applyJob([rec("a", at(3))], at(2))[0].job?.rev).toBe(3);
   expect(applyJob([rec("a", at(3))], at(4))[0].job?.rev).toBe(4);
+});
+
+test("deleted audio is per recording", () => {
+  const j = { ...job("j", "2026-01-01T00:00:00Z", ["a", "b"]), audioDeleted: ["a"] };
+  expect([audioDeleted(j, "a"), audioDeleted(j, "b"), audioDeleted(null, "a")]).toEqual([true, false, false]);
 });
 
 test("note helpers", () => {

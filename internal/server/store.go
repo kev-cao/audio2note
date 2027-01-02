@@ -39,9 +39,12 @@ type Recording struct {
 
 // Options are the per-job choices made in the web app.
 type Options struct {
-	ReviewSpeakers bool   `json:"reviewSpeakers"`
-	RenameInPlaud  bool   `json:"renameInPlaud"`
-	ExtraPrompt    string `json:"extraPrompt"`
+	ReviewSpeakers bool `json:"reviewSpeakers"`
+	RenameInPlaud  bool `json:"renameInPlaud"`
+	// DeleteAudio permanently deletes the recordings from Plaud once they are
+	// transcribed.
+	DeleteAudio bool   `json:"deleteAudio"`
+	ExtraPrompt string `json:"extraPrompt"`
 }
 
 // Stage records when a job entered and left one of its running states.
@@ -71,8 +74,14 @@ type Job struct {
 	Title            string          `json:"title"`
 	NotePath         string          `json:"notePath"` // relative to the vault
 	VaultName        string          `json:"vaultName"`
-	// Erased lists the recordings that were permanently deleted.
-	Erased     []string   `json:"erased,omitempty"`
+	// Erased lists the recordings the user deleted from the web app for good.
+	// The job goes with the last of them.
+	Erased []string `json:"erased,omitempty"`
+	// AudioDeleted lists the recordings that were permanently deleted from
+	// Plaud but stay in the web app, with this job.
+	AudioDeleted []string `json:"audioDeleted,omitempty"`
+	// AudioError says why audio that should have been deleted is still there.
+	AudioError string     `json:"audioError,omitempty"`
 	Error      string     `json:"error"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`

@@ -33,6 +33,9 @@ export function clock(ms: number): string {
 export const recordingTitle = (r: RecordingItem) =>
   r.untitled ? (r.job?.state === "done" && r.job.title) || "Untitled recording" : r.name;
 
+/** Whether a recording's audio was deleted from Plaud, so it can't be transcribed again. */
+export const audioDeleted = (job: Job | null | undefined, recordingId: string) => !!job?.audioDeleted?.includes(recordingId);
+
 export const total = (recs: Recording[]) => recs.reduce((sum, r) => sum + r.durationMs, 0);
 
 /** "Today at 2:02 PM, 48 min", with a note when recordings were combined. */

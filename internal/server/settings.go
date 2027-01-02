@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const claudeModelKey = "claudeModel"
+const (
+	claudeModelKey = "claudeModel"
+	deleteAudioKey = "deleteAudio"
+)
 
 // claudeModels are Claude Code's names for the newest model of each kind.
 // "" leaves the choice to Claude Code.
@@ -23,6 +26,13 @@ func (s *Server) claudeModel() (string, error) {
 	return m, err
 }
 
+// deleteAudio is whether new jobs start with Options.DeleteAudio ticked.
+func (s *Server) deleteAudio() (bool, error) {
+	var on bool
+	err := s.store.setting(deleteAudioKey, &on)
+	return on, err
+}
+
 // configView is what the web app sees. It has no field for the Plaud token on
 // purpose: the token can be replaced but never read back.
 type configView struct {
@@ -32,6 +42,7 @@ type configView struct {
 	ObsidianVault      string   `json:"obsidianVault"`
 	PlaudTokenSet      bool     `json:"plaudTokenSet"`
 	ClaudeModel        string   `json:"claudeModel"`
+	DeleteAudio        bool     `json:"deleteAudio"`
 	Transcribers       []string `json:"transcribers"`
 	Summarizers        []string `json:"summarizers"`
 }
@@ -47,8 +58,13 @@ func (s *Server) getConfig(w http.ResponseWriter, _ *http.Request) {
 		fail(w, err)
 		return
 	}
+	deleteAudio, err := s.deleteAudio()
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, configView{
-		ClaudeModel:        model,
+		ClaudeModel: model, DeleteAudio: deleteAudio,
 		DefaultTranscriber: cfg.DefaultTranscriber, DefaultSummarizer: cfg.DefaultSummarizer,
 		BasePrompt: cfg.BasePrompt, ObsidianVault: cfg.ObsidianVault, PlaudTokenSet: cfg.PlaudToken != "",
 		Transcribers: transcriber.Names(), Summarizers: summarizer.Names(),
@@ -65,6 +81,7 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 		ObsidianVault      *string `json:"obsidianVault"`
 		PlaudToken         *string `json:"plaudToken"`
 		ClaudeModel        *string `json:"claudeModel"`
+		DeleteAudio        *bool   `json:"deleteAudio"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -125,6 +142,12 @@ func (s *Server) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ClaudeModel != nil {
 		if err := s.store.saveSetting(claudeModelKey, *req.ClaudeModel); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	if req.DeleteAudio != nil {
+		if err := s.store.saveSetting(deleteAudioKey, *req.DeleteAudio); err != nil {
 			fail(w, err)
 			return
 		}

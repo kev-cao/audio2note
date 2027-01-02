@@ -265,27 +265,105 @@ func (c *apiClient) RenameFile(ctx context.Context, id ID, newName string) error
 }
 
 func (c *apiClient) TrashFiles(ctx context.Context, ids []ID) error {
+	_, err := c.trashFiles(ctx, ids)
+	return err
+}
+
+// trashFiles also returns the recordings Plaud no longer has.
+func (c *apiClient) trashFiles(ctx context.Context, ids []ID) (missing []ID, err error) {
 	var items []nodeRef
 	for _, id := range ids {
 		d, err := c.getDetail(ctx, id)
 		var se *statusError
 		if errors.As(err, &se) && se.status == statusNotFound {
+			missing = append(missing, id)
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if d.nodeID == "" {
-			return fmt.Errorf("plaud: no node id for %s", id)
+			return nil, fmt.Errorf("plaud: no node id for %s", id)
 		}
 		items = append(items, nodeRef{d.nodeID, d.version})
 	}
 	if len(items) == 0 {
-		return nil
+		return missing, nil
 	}
 	// Without the flag, the folder Plaud keeps each recording in stays behind, empty.
-	return c.changeNodes(ctx, "DELETE", "trash", map[string]any{"items": items, "enable_move_parent_to_trash": true}, true)
+	return missing, c.changeNodes(ctx, "DELETE", "trash", map[string]any{"items": items, "enable_move_parent_to_trash": true}, true)
 }
+
+// DeleteFiles goes through the trash, the only place Plaud deletes from. The
+// trash is read first so that recordings already in it, for instance because
+// an earlier attempt stopped halfway, aren't mistaken for missing ones.
+func (c *apiClient) DeleteFiles(ctx context.Context, ids []ID) ([]ID, error) {
+	trash, err := c.ListTrash(ctx)
+	if err != nil {
+		return nil, err
+	}
+	notIn := func(trash []TrashItem, ids []ID) (out []ID) {
+		for _, id := range ids {
+			if !slices.ContainsFunc(trash, func(t TrashItem) bool { return t.has(id) }) {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	var gone []ID
+	if outside := notIn(trash, ids); len(outside) > 0 {
+		if gone, err = c.trashFiles(ctx, outside); err != nil {
+			return gone, err
+		}
+		// Anything just trashed has to show up, or it can't be called deleted.
+		trashed := slices.DeleteFunc(outside, func(id ID) bool { return slices.Contains(gone, id) })
+		for try := 0; len(trashed) > 0; try++ {
+			if trash, err = c.ListTrash(ctx); err != nil {
+				return gone, err
+			}
+			if len(notIn(trash, trashed)) == 0 {
+				break
+			}
+			if try == 4 {
+				return gone, errors.New("plaud: a recording was moved to the trash but isn't listed there")
+			}
+			select {
+			case <-ctx.Done():
+				return gone, ctx.Err()
+			case <-time.After(trashPoll):
+			}
+		}
+	}
+	var errs []error
+	for _, t := range trash {
+		var mine []ID
+		for _, f := range t.Files {
+			if slices.Contains(ids, f.ID) {
+				mine = append(mine, f.ID)
+			}
+		}
+		if len(mine) == 0 {
+			continue
+		}
+		if len(mine) < len(t.Files) {
+			errs = append(errs, fmt.Errorf("plaud: %s is in a trashed folder with other recordings", mine[0]))
+			continue
+		}
+		if err := c.DeleteTrash(ctx, t); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		gone = append(gone, mine...)
+	}
+	return gone, errors.Join(errs...)
+}
+
+func (t TrashItem) has(id ID) bool {
+	return slices.ContainsFunc(t.Files, func(f File) bool { return f.ID == id })
+}
+
+// trashPoll is the wait between looks for a recording that was just trashed.
+var trashPoll = time.Second
 
 func (c *apiClient) RestoreTrash(ctx context.Context, item TrashItem) error {
 	return c.changeNodes(ctx, "POST", "restore", map[string]any{"items": []nodeRef{{item.NodeID, item.Version}}}, false)
@@ -528,6 +606,9 @@ func extensionFor(contentURL, mime string) string {
 // statusNotFound is Plaud's code for a recording that doesn't exist.
 const statusNotFound = -1800311
 
+// statusTokenExpired is Plaud's code for an expired token, sent as a 200.
+const statusTokenExpired = -419
+
 // statusError is a failure Plaud reports inside a 200 response.
 type statusError struct {
 	method, path string
@@ -584,6 +665,9 @@ func (c *apiClient) doAPIWithBody(
 		Msg    string `json:"msg"`
 	}
 	if err := json.Unmarshal(respBody, &envelope); err == nil && envelope.Status != 0 {
+		if envelope.Status == statusTokenExpired {
+			return &HTTPError{Method: method, Path: path, Status: http.StatusUnauthorized, Body: envelope.Msg}
+		}
 		return &statusError{method, path, envelope.Status, envelope.Msg}
 	}
 	return json.Unmarshal(respBody, dst)

@@ -3,8 +3,9 @@ import { api, type Settings, type SettingsPatch, type Skill } from "./api";
 import { Icon } from "./Icon";
 import { SavedPrompts } from "./prompts";
 import { SkillPicker } from "./SkillPicker";
+import { Option } from "./StartPanel";
 
-export function SettingsPage({ onTokenSaved }: { onTokenSaved: () => void }) {
+export function SettingsPage({ onTokenSaved, onDeleteAudio }: { onTokenSaved: () => void; onDeleteAudio: (on: boolean) => void }) {
   const [saved, setSaved] = useState<Settings | null>(null);
   const [form, setForm] = useState<Settings | null>(null);
   const [skills, setSkills] = useState<Skill[] | null>(null);
@@ -34,6 +35,7 @@ export function SettingsPage({ onTokenSaved }: { onTokenSaved: () => void }) {
         {form && saved && (
           <>
             <TokenForm isSet={saved.plaudTokenSet} onSaved={(s) => { setSaved(s); onTokenSaved(); }} />
+            <AudioForm on={saved.deleteAudio} onSaved={(s) => { shared.onSaved(s, []); onDeleteAudio(s.deleteAudio); }} />
             <NotesForm {...shared} form={form} saved={saved} />
           </>
         )}
@@ -118,6 +120,21 @@ function TokenForm({ isSet, onSaved }: { isSet: boolean; onSaved: (s: Settings) 
         </>
       )}
     </form>
+  );
+}
+
+function AudioForm({ on, onSaved }: { on: boolean; onSaved: (s: Settings) => void }) {
+  const { save, busy, notice } = useSave(onSaved);
+  return (
+    <section className="group">
+      <h2>Audio in Plaud</h2>
+      <Option
+        label="Delete audio after transcribing"
+        hint="Starts every new note with “Delete the audio from Plaud” ticked. You can untick it for one you want to keep. Recordings you’ve already transcribed each have a “Delete audio” button."
+        checked={on} disabled={busy} onChange={(v) => void save({ deleteAudio: v })}
+      />
+      {notice}
+    </section>
   );
 }
 

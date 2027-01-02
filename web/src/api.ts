@@ -22,6 +22,10 @@ export interface Job {
   notePath: string;
   vaultName: string;
   error: string;
+  /** Recordings that are gone from Plaud for good, though this job remains. */
+  audioDeleted?: string[];
+  /** Why audio that should have been deleted may still be in Plaud. */
+  audioError?: string;
   createdAt: string;
   finishedAt?: string;
 }
@@ -29,6 +33,7 @@ export interface Job {
 export interface JobOptions {
   reviewSpeakers: boolean;
   renameInPlaud: boolean;
+  deleteAudio: boolean;
   extraPrompt: string;
 }
 
@@ -49,13 +54,14 @@ export interface Settings {
   basePrompt: string;
   obsidianVault: string;
   claudeModel: string;
+  deleteAudio: boolean;
   plaudTokenSet: boolean;
   transcribers: string[];
   summarizers: string[];
 }
 /** The token goes out but never comes back, so it exists only here. */
 export type SettingsPatch = Partial<Pick<Settings,
-  "defaultTranscriber" | "defaultSummarizer" | "basePrompt" | "obsidianVault" | "claudeModel">> & { plaudToken?: string };
+  "defaultTranscriber" | "defaultSummarizer" | "basePrompt" | "obsidianVault" | "claudeModel" | "deleteAudio">> & { plaudToken?: string };
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string) {
@@ -95,7 +101,7 @@ export const api = {
   signOut: () => call<unknown>("DELETE", "/session").then(() => signedOut()),
   status: () => call<Status>("GET", "/status"),
   recordings: (cursor: string, q: string) =>
-    call<{ items: RecordingItem[]; nextCursor: string }>("GET", `/recordings?${new URLSearchParams({ cursor, q })}`),
+    call<{ items: RecordingItem[]; nextCursor: string; deleteAudio: boolean }>("GET", `/recordings?${new URLSearchParams({ cursor, q })}`),
   /** deleteNoteOf also deletes that job's note, for good. noteKept means that part failed. */
   trashRecordings: (recordingIds: string[], deleteNoteOf?: string) => call<{ noteKept: boolean }>("DELETE", "/recordings", { recordingIds, deleteNoteOf }),
   trash: () => items(call<{ items: TrashItem[] }>("GET", "/trash")),
@@ -104,6 +110,7 @@ export const api = {
   start: (recordingIds: string[], options: JobOptions) => call<Job>("POST", "/jobs", { recordingIds, ...options }),
   cancel: (id: string) => call<Job>("POST", `/jobs/${id}/cancel`),
   retry: (id: string, extraPrompt: string) => call<Job>("POST", `/jobs/${id}/retry`, { extraPrompt }),
+  deleteAudio: (id: string) => call<Job>("DELETE", `/jobs/${id}/audio`),
   speakers: (id: string) => items(call<{ items: Speaker[] }>("GET", `/jobs/${id}/speakers`)),
   nameSpeakers: (id: string, names: Record<string, string>) => call<Job>("PUT", `/jobs/${id}/speakers`, { names }),
   note: (id: string) => call<{ markdown: string }>("GET", `/jobs/${id}/note`).then((r) => r.markdown),

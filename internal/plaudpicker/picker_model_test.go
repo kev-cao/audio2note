@@ -46,9 +46,10 @@ func (f *fakePager) GetHighlights(context.Context, plaud.ID) ([]plaud.Highlight,
 func (f *fakePager) RenameFile(context.Context, plaud.ID, string) error { return nil }
 func (f *fakePager) TrashFiles(context.Context, []plaud.ID) error       { return nil }
 
-func (f *fakePager) ListTrash(context.Context) ([]plaud.TrashItem, error) { return nil, nil }
-func (f *fakePager) RestoreTrash(context.Context, plaud.TrashItem) error  { return nil }
-func (f *fakePager) DeleteTrash(context.Context, plaud.TrashItem) error   { return nil }
+func (f *fakePager) ListTrash(context.Context) ([]plaud.TrashItem, error)        { return nil, nil }
+func (f *fakePager) RestoreTrash(context.Context, plaud.TrashItem) error         { return nil }
+func (f *fakePager) DeleteTrash(context.Context, plaud.TrashItem) error          { return nil }
+func (f *fakePager) DeleteFiles(context.Context, []plaud.ID) ([]plaud.ID, error) { return nil, nil }
 
 func newTestModel(client plaud.Client) model {
 	return model{ctx: context.Background(), client: client, list: newList(), seen: map[plaud.ID]plaud.File{}, loading: true}

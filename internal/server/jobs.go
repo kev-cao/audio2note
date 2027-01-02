@@ -24,6 +24,8 @@ import (
 var (
 	errNotFound = errors.New("not found")
 	errConflict = errors.New("conflict")
+
+	errAudioGone = fmt.Errorf("%w: the audio was deleted from Plaud, so this can't be transcribed", errConflict)
 )
 
 // summarizerArgs replaces the claudecode adapter's defaults. Transcripts are
@@ -114,6 +116,10 @@ func (s *Server) createJob(recs []Recording, opts Options) (Job, error) {
 		return Job{}, fmt.Errorf("%w: one of these recordings is being deleted", errConflict)
 	}
 	for _, other := range s.jobs {
+		// Checked again under the lock, in case it was deleted just now.
+		if slices.ContainsFunc(recs, func(r Recording) bool { return other.audioGone(r.ID) }) {
+			return Job{}, errAudioGone
+		}
 		if other.State.finished() {
 			continue
 		}
@@ -141,6 +147,9 @@ func (s *Server) retry(id string, extraPrompt *string) (Job, error) {
 		}
 		if s.isReserved(j.Recordings) {
 			return fmt.Errorf("%w: this is being deleted", errConflict)
+		}
+		if !j.HasTranscript && slices.ContainsFunc(j.Recordings, func(r Recording) bool { return j.audioGone(r.ID) }) {
+			return errAudioGone
 		}
 		if extraPrompt != nil {
 			j.Options.ExtraPrompt = *extraPrompt
@@ -280,6 +289,12 @@ func (s *Server) runJob(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	// Also on a retry, in case the last attempt didn't get this far.
+	if j.Options.DeleteAudio {
+		if err := s.deleteTranscribedAudio(ctx, id, client); err != nil {
+			return err
+		}
+	}
 	if j.Options.ReviewSpeakers && !j.SpeakersReviewed {
 		ok, err := (macwhisper.MacWhisper{}).EnsureSpeakerLabels(s.transcriptPath(id))
 		if err != nil {
@@ -379,7 +394,8 @@ func (s *Server) summarize(ctx context.Context, id string, cfg config.Config, cl
 	}); err != nil {
 		return err
 	}
-	if j.Options.RenameInPlaud {
+	files = slices.DeleteFunc(files, func(f plaud.File) bool { return j.audioGone(string(f.ID)) })
+	if j.Options.RenameInPlaud && len(files) > 0 {
 		plaudflow.Rename(ctx, client, files, res.Title, log.Printf)
 		s.forgetLibrary()
 	}

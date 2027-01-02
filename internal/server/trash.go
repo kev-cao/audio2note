@@ -16,13 +16,15 @@ import (
 
 // Deleting happens in two steps, as in Plaud. Trashing hides a recording but
 // keeps its jobs, so restoring brings its transcript back with it.
-// Only deleting it from the trash erases them.
+// Only deleting it from the trash erases them. audio.go has the opposite: it
+// deletes a recording from Plaud and keeps its jobs.
 
 func (j Job) covers(ids []string) bool {
 	return slices.ContainsFunc(j.Recordings, func(r Recording) bool { return slices.Contains(ids, r.ID) })
 }
 
-// trashRecordings moves recordings to Plaud's trash.
+// trashRecordings moves recordings to Plaud's trash. Ones whose audio is
+// already gone from Plaud can't be restored, so they are erased right away.
 func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RecordingIDs []string `json:"recordingIds"`
@@ -38,13 +40,18 @@ func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "Choose at least one recording.")
 		return
 	}
-	plaudIDs := make([]plaud.ID, len(ids))
-	for i, id := range ids {
+	var gone []string // no longer in Plaud, so there is nothing to trash
+	var plaudIDs []plaud.ID
+	for _, id := range ids {
+		if s.audioGone(id) {
+			gone = append(gone, id)
+			continue
+		}
 		if _, ok, err := s.store.recording(id); err != nil || !ok {
 			fail(w, errors.Join(err, errNotFound))
 			return
 		}
-		plaudIDs[i] = plaud.ID(id)
+		plaudIDs = append(plaudIDs, plaud.ID(id))
 	}
 	if err := s.reserve(ids); err != nil {
 		fail(w, err)
@@ -61,16 +68,26 @@ func (s *Server) trashRecordings(w http.ResponseWriter, r *http.Request) {
 		}
 		notePath = j.NotePath
 	}
-	client, err := s.cfg.NewPlaud()
-	if err == nil {
-		err = client.TrashFiles(r.Context(), plaudIDs)
-	}
-	if err != nil {
-		s.failPlaud(w, r, err, "Plaud couldn't delete this. Try again in a moment.")
-		return
+	if len(plaudIDs) > 0 {
+		client, err := s.cfg.NewPlaud()
+		if err == nil {
+			err = client.TrashFiles(r.Context(), plaudIDs)
+		}
+		if err != nil {
+			s.failPlaud(w, r, err, "Plaud couldn't delete this. Try again in a moment.")
+			return
+		}
 	}
 	// Forgotten until Plaud lists them again, so no job can start on them.
 	if err := s.store.forgetRecordings(ids); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.erase(gone); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.clearAudioErrors(ids); err != nil { // these no longer belong in the list
 		fail(w, err)
 		return
 	}

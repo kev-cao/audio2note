@@ -98,6 +98,17 @@ Delete moves a recording to Plaud's trash, after asking. The Trash page, next to
 
 Notes in your vault are kept unless you tick "Delete the note too", which deletes the file for good right away. Restoring the recording doesn't bring that note back, but "Summarize again" writes a new one from the transcript. If you empty the trash in Plaud instead, the recordings' transcripts stay on the server.
 
+### Deleting only the audio
+
+To leave nothing in Plaud but keep the transcript and note, delete just the audio. This skips the trash and can't be undone.
+
+- **For new notes**, tick "Delete the audio from Plaud" before starting. "Delete audio after transcribing" in Settings ticks it for you every time. The audio goes as soon as the transcript is saved, before the summary.
+- **For existing ones**, open the recording and choose "Delete audio".
+
+The recording stays in the list, marked with a crossed-out speaker. You can still summarize it again, but not transcribe it. Deleting it after that erases its transcript straight away, since there is nothing left in Plaud to restore.
+
+Audio isn't deleted automatically when no speech was found, because the transcription may have failed. If Plaud refuses a delete, the note is still written and the recording says that its audio may still be there.
+
 ## Updating
 
 Pull, then rerun steps 1 and 3 of the API setup and step 2 of the web app setup.
@@ -110,13 +121,14 @@ Every request except `/healthz` needs `Authorization: Bearer <token>`, and all b
 | --- | --- |
 | `GET`, `POST`, `DELETE /v1/session` | Check whether you are signed in, sign in with `password`, or sign out |
 | `GET /v1/status` | Problems with the runner, Claude or the vault (empty means fine), and whether Claude's token was rejected or is about to expire |
-| `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q` |
+| `GET /v1/recordings?cursor=&q=` | A page of recordings, or every match for `q`. Includes ones whose audio was deleted from Plaud |
 | `DELETE /v1/recordings` | Move `recordingIds` to Plaud's trash. `deleteNoteOf` names a job whose note is permanently deleted from the vault |
 | `GET /v1/trash` | What is in Plaud's trash |
 | `POST /v1/trash/{id}/restore`, `DELETE /v1/trash/{id}` | Restore an item, or delete it permanently |
-| `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `extraPrompt` |
+| `GET /v1/jobs`, `POST /v1/jobs` | List jobs, or start one from `recordingIds`, `reviewSpeakers`, `renameInPlaud`, `deleteAudio`, `extraPrompt` |
 | `GET /v1/jobs/{id}` | One job |
 | `POST /v1/jobs/{id}/cancel`, `/retry` | Stop a job, or run it again from the saved transcript, optionally with a new `extraPrompt` |
+| `DELETE /v1/jobs/{id}/audio` | Permanently delete a finished job's recordings from Plaud, keeping the job |
 | `GET`, `PUT /v1/jobs/{id}/speakers` | Read speakers and quotes, or name them and continue |
 | `GET /v1/jobs/{id}/note`, `/transcript` | Read the results |
 | `GET /v1/events` | Live updates to jobs and the trash (server-sent events) |

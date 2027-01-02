@@ -70,6 +70,11 @@ type Client interface {
 	// restored. Recordings Plaud no longer has are skipped.
 	TrashFiles(ctx context.Context, ids []ID) error
 
+	// DeleteFiles permanently deletes recordings, wherever they are. This can't
+	// be undone. It returns the ones that are gone, even when others failed.
+	// Recordings Plaud no longer has count as gone.
+	DeleteFiles(ctx context.Context, ids []ID) ([]ID, error)
+
 	// ListTrash returns everything in Plaud's trash, latest first.
 	ListTrash(ctx context.Context) ([]TrashItem, error)
 

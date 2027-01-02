@@ -2,8 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, type Job, type Segment, type Speaker, type State } from "./api";
-import { DeleteButton } from "./DeleteButton";
-import { clock, noteBody, obsidianLink, when } from "./format";
+import { DeleteAudioButton, DeleteButton } from "./DeleteButton";
+import { audioDeleted, clock, noteBody, obsidianLink, when } from "./format";
 import { Icon } from "./Icon";
 import { ExtraInstructions } from "./prompts";
 
@@ -52,6 +52,20 @@ export function JobPanel({ job, onJob, onTrashed }: FinishedProps) {
 
 function Heading({ title, children }: { title: string; children: ReactNode }) {
   return <div><h1>{title}</h1><p className="muted">{children}</p></div>;
+}
+
+/** Says what became of the audio, when there is something to say. */
+function AudioNote({ job }: { job: Job }) {
+  if (job.audioError) return <p className="notice bad" role="status">{job.audioError}{job.hasTranscript && " You can still delete it with “Delete audio”."}</p>;
+  const gone = job.recordings.filter((r) => audioDeleted(job, r.id)).length;
+  if (!gone) return null;
+  return (
+    <p className="audio-note muted">
+      <Icon name="noAudio" />
+      {gone < job.recordings.length ? `The audio of ${gone} of these ${job.recordings.length} recordings was deleted from Plaud.` : "The audio was deleted from Plaud."}
+      {!job.hasTranscript && " It can’t be transcribed again."}
+    </p>
+  );
 }
 
 const steps: [State, string][] = [
@@ -144,18 +158,21 @@ function Stopped({ job, onJob, onTrashed }: FinishedProps) {
   const [reading, setReading] = useState(false);
   const [extra, setExtra] = useState(job.options.extraPrompt);
   const failed = job.state === "failed";
+  const noAudio = !job.hasTranscript && job.recordings.some((r) => audioDeleted(job, r.id));
   return (
     <div className="stack">
       <Heading title={!failed ? "Cancelled" : job.hasTranscript ? "The summary failed" : "The transcription failed"}>{when(job.recordings)}</Heading>
+      <AudioNote job={job} />
       {job.hasTranscript && <p>The transcript is saved, so trying again goes straight to the summary.</p>}
       {failed && <div className="error-box"><h2>What went wrong</h2><code>{job.error}</code></div>}
-      <ExtraInstructions value={extra} onChange={setExtra} />
+      {!noAudio && <ExtraInstructions value={extra} onChange={setExtra} />}
       {notice}
       <div className="actions">
-        <button className="primary" onClick={() => run(() => api.retry(job.id, extra.trim()))} disabled={busy}>
+        <button className="primary" onClick={() => run(() => api.retry(job.id, extra.trim()))} disabled={busy || noAudio}>
           {!failed ? "Start again" : job.hasTranscript ? "Try the summary again" : "Try again"}
         </button>
         {job.hasTranscript && <button onClick={() => setReading(!reading)}>{reading ? "Hide transcript" : "Read transcript"}</button>}
+        <DeleteAudioButton job={job} onJob={onJob} />
         <DeleteButton recordings={job.recordings} job={job} onTrashed={onTrashed} />
       </div>
       {reading && <Transcript id={job.id} />}
@@ -171,9 +188,11 @@ function Done({ job, onJob, onTrashed }: FinishedProps) {
   return (
     <div className="stack">
       <Heading title={job.title || "Your note"}>{when(job.recordings)}. Saved to your vault.</Heading>
+      <AudioNote job={job} />
       <div className="actions">
         <a className="button primary" href={obsidianLink(job)}>Open in Obsidian</a>
         <button aria-expanded={again} onClick={() => setAgain(!again)}>Summarize again</button>
+        <DeleteAudioButton job={job} onJob={onJob} />
         <DeleteButton recordings={job.recordings} job={job} onTrashed={onTrashed} />
       </div>
       {again && (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, watch, type Job, type Prompt, type RecordingItem, type Status } from "./api";
-import { applyJob, groupByDay, length, recordingTitle, time } from "./format";
+import { applyJob, audioDeleted, groupByDay, length, recordingTitle, time } from "./format";
 import { Icon, type IconName } from "./Icon";
 import { JobPanel } from "./JobPanel";
 import { SettingsPage } from "./SettingsPage";
@@ -44,6 +44,7 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
+  const [deleteByDefault, setDeleteByDefault] = useState(false);
   const latest = useRef(0); // ignores answers to superseded searches
 
   const load = useCallback(async (q: string) => {
@@ -53,6 +54,7 @@ export function App() {
       if (request !== latest.current) return;
       setRecordings(res.items);
       setCursor(res.nextCursor);
+      setDeleteByDefault(res.deleteAudio);
       setError(null);
     } catch (e) {
       if (request === latest.current) setError(e as ApiError);
@@ -111,7 +113,7 @@ export function App() {
   const onList = page === "" || (selecting && !id); // what a phone shows
   usePageScroll(onList, `${page}/${id}`);
   const chosen = selecting
-    ? (recordings ?? []).filter((r) => picked.includes(r.id)).sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))
+    ? (recordings ?? []).filter((r) => picked.includes(r.id) && !audioDeleted(r.job, r.id)).sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))
     : [];
   const open = page === "r" ? recordings?.find((r) => r.id === id) : undefined;
   // With nothing chosen, a wide screen shows the newest recording. A phone shows the list.
@@ -130,7 +132,7 @@ export function App() {
 
   let body: ReactNode;
   if (page === "settings" && error?.code !== "offline") {
-    body = <SettingsPage onTokenSaved={retry} />;
+    body = <SettingsPage onTokenSaved={retry} onDeleteAudio={setDeleteByDefault} />;
   } else if (page === "trash" && !error) {
     body = <TrashPage onRestored={retry} />;
   } else if (error?.code === "offline") {
@@ -186,12 +188,12 @@ export function App() {
         <main key={selecting ? "select" : shown?.id}>
           <a className="back" href={selecting ? "#/select" : "#/"}><Icon name="back" />Recordings</a>
           {selecting ? (
-            chosen.length ? <StartPanel key="select" recordings={chosen} onStarted={started} onTrashed={trashed} />
+            chosen.length ? <StartPanel key="select" recordings={chosen} deleteByDefault={deleteByDefault} onStarted={started} onTrashed={trashed} />
               : <p className="empty">Choose the recordings to combine into one note.</p>
           ) : shown?.job ? (
             <JobPanel key={shown.job.id} job={shown.job} onJob={onJob} onTrashed={trashed} />
           ) : shown ? (
-            <StartPanel key={shown.id} recordings={[shown]} onStarted={started} onTrashed={trashed} />
+            <StartPanel key={shown.id} recordings={[shown]} deleteByDefault={deleteByDefault} onStarted={started} onTrashed={trashed} />
           ) : recordings && page === "r" ? (
             <p className="empty">That recording isn’t in the list. Load older recordings or search for it.</p>
           ) : null}
@@ -284,6 +286,7 @@ function List({ recordings, current, picked, onPick }: {
     <section key={label + rows[0].id}>
       <h2 className="day">{label}</h2>
       {rows.map((r) => {
+        const noAudio = audioDeleted(r.job, r.id);
         const badge = r.job && badges[r.job.state];
         const inner = (
           <span className="row-body">
@@ -294,13 +297,14 @@ function List({ recordings, current, picked, onPick }: {
             <span className="row-meta">
               <span className="row-time">{time(r.recordedAt)}</span>
               <span className="track" aria-hidden="true"><span style={{ width: `${(r.durationMs / longest) * 100}%` }} /></span>
+              {noAudio && <span className="row-note" role="img" aria-label="Audio deleted" title="Audio deleted from Plaud"><Icon name="noAudio" size={16} /></span>}
               <span className="row-length">{length(r.durationMs)}</span>
             </span>
           </span>
         );
         return picked ? (
-          <label key={r.id} className={`row ${picked.includes(r.id) ? "on" : ""}`}>
-            <input type="checkbox" checked={picked.includes(r.id)} onChange={() => onPick(r.id)} />
+          <label key={r.id} className={`row ${noAudio ? "off" : picked.includes(r.id) ? "on" : ""}`}>
+            <input type="checkbox" checked={!noAudio && picked.includes(r.id)} disabled={noAudio} onChange={() => onPick(r.id)} />
             {inner}
           </label>
         ) : (
